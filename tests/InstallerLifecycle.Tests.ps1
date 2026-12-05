@@ -78,8 +78,77 @@ try {
     Assert $failed "Locked executable produces failure, not false success"
     Assert (Test-Path $regKey) "Failed deletion retains registration for recovery"
 
-    $bat=Get-Content (Join-Path $root "Install.bat") -Raw
-    Assert ($bat -match 'start "" .*powershell\.exe.*-WindowStyle Hidden') "Batch detaches hidden setup"
+    # Exercise the shipped batch file with harmless scripts. No UAC or system changes.
+    $bundle = Join-Path $temp 'extracted release (test) & setup!'
+    $payload = New-Item -ItemType Directory -Path (Join-Path $bundle "GGSystemMonitor")
+    $entry = Join-Path $payload.FullName "Install.ps1"
+    Copy-Item -LiteralPath (Join-Path $root "Install.bat") -Destination $bundle
+    Push-Location -LiteralPath $bundle
+    try {
+        $output = & $env:ComSpec /d /c 'Install.bat <nul 2>&1' | Out-String
+        Assert ($LASTEXITCODE -eq 1 -and $output.Contains($entry)) "Missing setup reports the full path and fails"
+        Set-Content -LiteralPath $entry -Value 'Write-Output "Wizard fixture"; exit 0'
+        $output = & $env:ComSpec /d /c 'Install.bat <nul 2>&1' | Out-String
+        Assert ($LASTEXITCODE -eq 0 -and $output.Contains("Wizard fixture")) "Successful launch runs setup and returns success"
+        Set-Content -LiteralPath $entry -Value 'Write-Output "Startup failure fixture"; exit 37'
+        $output = & $env:ComSpec /d /c 'Install.bat <nul 2>&1' | Out-String
+        Assert ($LASTEXITCODE -eq 37 -and $output.Contains("Startup failure fixture") -and $output.Contains("GGSystemMonitor-install.log")) "Setup failure retains diagnostics and the child exit code"
+        Set-Content -LiteralPath $entry -Value 'if ('
+        $output = & $env:ComSpec /d /c 'Install.bat <nul 2>&1' | Out-String
+        Assert ($LASTEXITCODE -ne 0 -and $output.Contains("Install.ps1") -and $output.Contains("exited with code")) "PowerShell startup errors reach the launcher before setup can log"
+    } finally { Pop-Location }
+
+    # Launch a self-closing WinForms fixture with the release launcher's actual
+    # PowerShell options. This exercises the window boundary without elevation.
+    $launcher = Join-Path $bundle "Setup.exe"
+    $compiler = Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319\csc.exe"
+    & $compiler /nologo /target:winexe /platform:anycpu /reference:System.Windows.Forms.dll "/out:$launcher" (Join-Path $root "InstallerLauncher.cs")
+    Assert ($LASTEXITCODE -eq 0) "Windowed setup launcher builds"
+    foreach ($version in @('3.3.0.0', '3.3.0.1')) {
+        $metadata = Join-Path $temp 'Version.cs'
+        $versionFile = Join-Path $temp "$version.dll"
+        Set-Content -LiteralPath $metadata -Value ('[assembly: System.Reflection.AssemblyFileVersion("' + $version + '")]')
+        & $compiler /nologo /target:library "/out:$versionFile" $metadata
+        if ($LASTEXITCODE) { throw "Version fixture build failed" }
+    }
+    Assert ((Get-AppVersion (Join-Path $temp '3.3.0.0.dll')) -eq '3.3.0' -and
+        (Get-AppVersion (Join-Path $temp '3.3.0.1.dll')) -eq '3.3.0.1') "Update and Repair distinguish nonzero fork revisions from legacy builds"
+    $image = [IO.File]::ReadAllBytes($launcher)
+    $pe = [BitConverter]::ToInt32($image, 60)
+    Assert ([BitConverter]::ToUInt16($image, $pe + 24 + 68) -eq 2) "Setup.exe uses the Windows GUI subsystem"
+    @'
+param([string]$ExpectedUserSid)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type 'public static class ConsoleProbe { [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow(); }'
+$form = New-Object Windows.Forms.Form
+$form.ShowInTaskbar = $false
+$form.StartPosition = 'Manual'
+$form.Location = New-Object Drawing.Point(-10000,-10000)
+$form.Add_Shown({
+    [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'wizard-check.txt'), "$($form.Visible)|$([ConsoleProbe]::GetConsoleWindow())|$ExpectedUserSid")
+    $form.Close()
+})
+$form.ShowDialog() | Out-Null
+$form.Dispose()
+'@ | Set-Content -LiteralPath $entry
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $launcherType = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($launcher)).GetType("InstallerLauncher")
+    $runWizard = $launcherType.GetMethod("RunWizard", [Reflection.BindingFlags]'Static,NonPublic')
+    Assert ($runWizard.Invoke($null, [string[]]@($entry, $sid)) -eq 0) "Windowed launcher waits for the wizard"
+    Assert ([IO.File]::ReadAllText((Join-Path $payload.FullName 'wizard-check.txt')) -eq "True|0|$sid") "Wizard appears with no attached console and receives the initiating user's SID"
+
+    & {
+        . (Import-TestFunction "Install.ps1" "Start-ElevatedSetup")
+        $windowsPowerShell = "fixture"
+        $child = [pscustomobject]@{ Waited = $false; ExitCode = 37 }
+        $child | Add-Member ScriptMethod WaitForExit { $this.Waited = $true }
+        $child | Add-Member ScriptMethod Dispose {}
+        function Start-Process { param($FilePath, $ArgumentList, $Verb, [switch]$PassThru, $ErrorAction) $child }
+        Assert ((Start-ElevatedSetup "test" -WaitForWizard) -eq 37 -and $child.Waited) "Elevated wizard exit status reaches the launcher"
+        $child.Waited = $false
+        Assert ((Start-ElevatedSetup "test") -eq 0 -and -not $child.Waited) "Background uninstall still detaches"
+    }
     $worker=Get-Content (Join-Path $root "UninstallWorker.ps1") -Raw
     Assert ($worker -notmatch 'cmd.exe|rmdir') "No delayed cross-shell cleanup"
 

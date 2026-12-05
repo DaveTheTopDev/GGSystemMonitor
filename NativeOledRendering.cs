@@ -28,17 +28,18 @@ namespace GGSystemMonitor
         private static int NativeBitmapTextCols(string suffix) =>
             Math.Max(0, BitmapTextWidth(suffix) - NativeBitmapTextX) / NativeOledPixelFont.CellWidth;
 
-        private static List<NativePixelGlyph> LayoutNativeBitmapLine(string text, string suffix)
+        private static List<NativePixelGlyph> LayoutNativeBitmapLine(string text, string suffix, int offset)
         {
             int right = BitmapTextWidth(suffix);
-            int x = NativeBitmapTextX;
+            int x = NativeBitmapTextX - Math.Max(0, offset);
             var glyphs = new List<NativePixelGlyph>(DEFAULT_SCREEN_COLS);
+            if (offset >= 0) text = text + TitleLoopGap + text;
             foreach (var element in GetTextElements(text))
             {
                 var rows = NativeOledPixelFont.FindGlyph(element);
                 int advance = NativeOledPixelFont.CellWidth * NativeBitmapGlyphCols(element, rows);
-                if (x + advance > right) break;
-                glyphs.Add(new NativePixelGlyph(element, x, advance, rows));
+                if (x >= right || (offset < 0 && x + advance > right)) break;
+                if (x + advance > 0) glyphs.Add(new NativePixelGlyph(element, x, advance, rows));
                 x += advance;
             }
             return glyphs;
@@ -125,9 +126,9 @@ namespace GGSystemMonitor
         // preserves the selected font's kerning and shaping, and costs no extra GDI work
         // to draw a line that contains no icons.
         private static float LayoutCustomBitmapText(Graphics graphics, Font font, StringFormat format, string text,
-            bool weather, byte[] frame = null, Brush brush = null, int y = 0, int rowHeight = 0, int right = 0)
+            bool weather, byte[] frame = null, Brush brush = null, int y = 0, int rowHeight = 0, int right = 0, int originX = 0)
         {
-            float x = 0;
+            float x = originX;
             int start = 0;
             float textY = frame == null ? 0 : y + Math.Max(0, (rowHeight - font.GetHeight(graphics)) / 2);
             void LayoutTextRun(int end, bool measure)
@@ -144,7 +145,7 @@ namespace GGSystemMonitor
                 {
                     LayoutTextRun(i, measure: true);
                     if (frame != null)
-                        NativeOledPixelFont.Blit(frame, OLED_IMAGE_WIDTH / 8, (int)(x + .5f),
+                        NativeOledPixelFont.Blit(frame, OLED_IMAGE_WIDTH / 8, (int)Math.Floor(x + .5f),
                             NativeBitmapLineTop(y, rowHeight), rows, right);
                     x += NativeOledPixelFont.GetWidth(rows);
                     start = i + length;
@@ -167,7 +168,7 @@ namespace GGSystemMonitor
                 var state = graphics.Save();
                 try
                 {
-                    graphics.SetClip(new RectangleF(glyph.X, y, glyph.Advance, rowHeight));
+                    graphics.SetClip(new RectangleF(glyph.X, y, glyph.Advance, rowHeight), System.Drawing.Drawing2D.CombineMode.Intersect);
                     float width = GetTextAdvanceWidth(font, glyph.Text);
                     float textY = NativeBitmapLineTop((int)y, rowHeight) +
                         Math.Max(0, (NativeOledPixelFont.Height - font.GetHeight(graphics)) / 2);

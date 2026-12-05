@@ -1,4 +1,5 @@
 using LibreHardwareMonitor.Hardware;
+using Microsoft.Win32.SafeHandles;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
@@ -8,6 +9,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
@@ -35,8 +37,10 @@ namespace GGSystemMonitor
         private const int OLED_FONT_MEASURE_CACHE_LIMIT = 512;
         private const int SCREEN_COLS = DEFAULT_SCREEN_COLS;
         private const int OLED_UPDATE_INTERVAL_MS = 250;
+        private const int SCROLL_FRAME_INTERVAL_MS = 50;
+        private const string TitleLoopGap = "   ";
         private const string EVENT_NAME = "SYS_MONITOR";
-        internal const string VERSION = "3.3.0";
+        internal const string VERSION = "3.3.0.1";
         private const string GITHUB_REPO = "DaveTheTopDev/GGSystemMonitor";
         private static HttpClient http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
         private static readonly HttpClient GgHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
@@ -53,7 +57,7 @@ namespace GGSystemMonitor
         private static bool _ggConnected = true;
         private static int _reconnectCooldownMs = 0;
         private static int updateValue;
-        private static int screenUpdate;
+        private static int _refreshDisplay;
         private static int _blinkPhase;
         private static bool capsLockToggled;
         internal static volatile string AvailableVersion = null;
@@ -224,7 +228,7 @@ namespace GGSystemMonitor
                 RegisterApp();
                 RegisterEvent();
                 BindEvent();
-                if (_bindingReady)
+                if (_bindingReady && !IsOledIdle())
                 {
                     if (_bitmapFrame)
                     {
@@ -240,9 +244,10 @@ namespace GGSystemMonitor
 
                 //Console.WriteLine("GGSystemMonitor started. Updating every 2 seconds. Press Ctrl+C to stop.");
 
-                int _cpuPollMs = 0;
-                int _gpuPollMs = 0;
-                screenUpdate = OLED_UPDATE_INTERVAL_MS;
+                CacheConfiguredWidgetReadings();
+                long nextFrame = RotationClock.ElapsedMilliseconds;
+                using var frameWait = new ScrollFrameWait();
+                bool scrolling = false;
                 var tickSw = System.Diagnostics.Stopwatch.StartNew();
 
                 // Main loop
@@ -258,32 +263,7 @@ namespace GGSystemMonitor
                         if (tickMs < 1)   tickMs = 1;
                         if (tickMs > 200) tickMs = 10; // guard against system suspend/resume
 
-                        _cpuPollMs -= tickMs;
-                        if (_cpuPollMs <= 0)
-                        {
-                            int cpuInterval = GetMinPollInterval("cputemperature");
-                            _cpuPollMs = cpuInterval;
-                            PollHardware();
-                            cpuHardware = ResolveHardware(null, true);
-                            gpuHardware = ChooseGpu(_computer.Hardware);
-                            cachedCpuTemp = ReadTemperature(cpuHardware, null);
-                            try { cachedCpuUsage = GetCpuUsage(); } catch { cachedCpuUsage = null; }
-                            try { (cachedRamUsed, cachedRamTotal) = GetRamUsage(); }
-                            catch { cachedRamUsed = null; cachedRamTotal = null; }
-                            WidgetReadings.Clear();
-                            WriteMonitorStatus();
-                        }
-
-                        _gpuPollMs -= tickMs;
-                        if (_gpuPollMs <= 0)
-                        {
-                            int gpuInterval = GetMinPollInterval("gputemperature");
-                            _gpuPollMs = gpuInterval;
-                            PollHardware();
-                            WidgetReadings.Clear();
-
-                            PollThermalAlerts(settings, RotationClock.ElapsedMilliseconds);
-                        }
+                        UpdateHardwareReadings(RotationClock.ElapsedMilliseconds);
 
                         // Weather refresh (every 15 minutes; only when a weather widget is configured)
                         if (_hasWeatherWidget)
@@ -352,16 +332,15 @@ namespace GGSystemMonitor
                             }
                         }
 
-                        screenUpdate -= tickMs;
-                        if (screenUpdate <= 0)
+                        long now = RotationClock.ElapsedMilliseconds;
+                        if (Interlocked.Exchange(ref _refreshDisplay, 0) != 0 || now >= nextFrame)
                         {
-                            long now = RotationClock.ElapsedMilliseconds;
                             _frameMedia = _mediaActivity;
                             Rotation.Update(settings, now, LiveRules, _frameMedia?.Key);
-                            _blinkPhase = (_blinkPhase + 1) & 3;
-                            if (_ggConnected)
-                                BuildAndSendDisplay(now);
-                            screenUpdate = OLED_UPDATE_INTERVAL_MS;
+                            _blinkPhase = (int)(now / OLED_UPDATE_INTERVAL_MS) & 3;
+                            int interval = _ggConnected ? UpdateOledDisplay(now, IsOledIdle()) : OLED_UPDATE_INTERVAL_MS;
+                            scrolling = interval < OLED_UPDATE_INTERVAL_MS;
+                            nextFrame = now + interval;
                         }
 
                         _memoryMaintenanceMs -= tickMs;
@@ -376,7 +355,7 @@ namespace GGSystemMonitor
                         // Log exceptions to file for troubleshooting
                         AppendLog( DateTime.Now + " - Error: " + ex + Environment.NewLine);
                     }
-                    Thread.Sleep(10);
+                    frameWait.Pause(nextFrame - RotationClock.ElapsedMilliseconds, scrolling);
                 }
             }
             catch (Exception ex)
@@ -386,18 +365,54 @@ namespace GGSystemMonitor
             finally
             {
                 try { PostJsonText("/stop_game", "{\"game\":\"" + APP_NAME + "\"}"); } catch { }
+                try { _pendingHardwarePoll?.GetAwaiter().GetResult(); } catch { }
                 try { _computer?.Close(); } catch { }
                 ReleaseFrameFonts();
                 _monitorMutex?.Dispose();
                 _stopSignal?.Dispose();
             }
         }
+        private sealed class ScrollFrameWait : WaitHandle
+        {
+            private const uint HighResolution = 2;
+            private const uint ModifyAndSynchronize = 0x0002 | 0x00100000;
+
+            [DllImport("kernel32.dll", ExactSpelling = true)]
+            private static extern SafeWaitHandle CreateWaitableTimerExW(IntPtr attributes, IntPtr name, uint flags, uint access);
+
+            [DllImport("kernel32.dll", ExactSpelling = true)]
+            private static extern bool SetWaitableTimer(SafeWaitHandle timer, ref long dueTime, int period,
+                IntPtr callback, IntPtr state, bool resume);
+
+            public ScrollFrameWait()
+            {
+                SafeWaitHandle = CreateWaitableTimerExW(IntPtr.Zero, IntPtr.Zero, HighResolution, ModifyAndSynchronize);
+            }
+
+            public void Pause(long remainingMs, bool scrolling)
+            {
+                // Use a one-shot timer only for the final approach to a moving frame.
+                // Older Windows versions can reject the high-resolution flag.
+                if (scrolling && remainingMs > 0 && remainingMs <= 20 && !SafeWaitHandle.IsInvalid)
+                {
+                    long relativeDueTime = -remainingMs * TimeSpan.TicksPerMillisecond;
+                    if (SetWaitableTimer(SafeWaitHandle, ref relativeDueTime, 0, IntPtr.Zero, IntPtr.Zero, false))
+                    {
+                        WaitOne();
+                        return;
+                    }
+                }
+                Thread.Sleep((int)Math.Max(1L, Math.Min(10L, remainingMs)));
+            }
+        }
+
         public class AppSettings
         {
             public const int CurrentSettingsVersion = 3;
             public int SettingsVersion { get; set; } = 0;
             public string GGEngineCorePropsPath { get; set; } = @"C:/ProgramData/SteelSeries/SteelSeries Engine 3/coreProps.json";
             public bool ShowCapsLockIndicator { get; set; } = true;
+            public int OledIdleMinutes { get; set; } = 60;
             public bool ShowUpdateNotifications { get; set; } = true;
             [System.Text.Json.Serialization.JsonConverter(typeof(LineItemListConverter))]
             public List<LineItem> TopLineItems { get; set; } = new List<LineItem>
@@ -471,6 +486,7 @@ namespace GGSystemMonitor
   ""_note_GGEngineCorePropsPath"": ""Only change if GG Engine is installed in a non-default location."",
 
   ""ShowCapsLockIndicator"": true,
+  ""OledIdleMinutes"": 60,
   ""_note_ShowCapsLockIndicator"": ""Show a 🡅 icon on the top-right of the display when Caps Lock is active."",
 
   ""ShowUpdateNotifications"": true,
@@ -510,6 +526,7 @@ namespace GGSystemMonitor
             public bool UseRamMb { get; set; } = false;
             public string NotPlayingText { get; set; } = "Not Playing";
             public bool SkipIfNotPlaying { get; set; } = true;
+            public bool ContinuousScroll { get; set; }
             public bool NowPlayingSpotify     { get; set; } = true;
             public bool NowPlayingYouTube     { get; set; } = true;
             public bool NowPlayingOtherPlayer { get; set; } = true;
@@ -704,6 +721,7 @@ namespace GGSystemMonitor
         }
         private static void BindEvent()
         {
+            _lastIdleEvent = null;
             // Build the bind payload using JObject so we can use hyphenated property names (device-type, has-text)
             JObject datasEntry = _bitmapFrame
                 ? new JObject(
@@ -762,7 +780,8 @@ namespace GGSystemMonitor
             }
 
             if (lineItem?.Label != null)
-                return ApplyLabelFormat(lineItem.Label, type, lineItem.UseFahrenheit, lineItem.UseRamMb, null, reading.Value);
+                return ApplyLabelFormat(lineItem.Label, type, lineItem.UseFahrenheit, lineItem.UseRamMb,
+                    reading: reading.Value, otherTemperature: reading.OtherTemperature);
 
             switch (type)
             {
@@ -808,16 +827,23 @@ namespace GGSystemMonitor
             }
         }
 
-        private static string ApplyLabelFormat(string label, string type, bool useFahrenheit, bool useRamMb, WeatherData wd = null, double? reading = null)
+        private static string ApplyLabelFormat(string label, string type, bool useFahrenheit, bool useRamMb,
+            WeatherData wd = null, double? reading = null, double? otherTemperature = null)
         {
             string result = label;
 
-            result = Regex.Replace(result, @"\{temp:([^}]+)\}", m =>
+            bool cpu = type == "cputemperature";
+            string temperaturePattern = cpu || type == "gputemperature"
+                ? @"\{(?<sensor>cpu|gpu)?temp:(?<format>[^}]+)\}"
+                : @"\{temp:(?<format>[^}]+)\}";
+            result = Regex.Replace(result, temperaturePattern, m =>
             {
                 double? raw = type == "weather" ? wd?.TempC : reading;
+                if (m.Groups["sensor"].Value == (cpu ? "gpu" : "cpu"))
+                    raw = otherTemperature;
                 if (!raw.HasValue) return "N/A";
                 double val = useFahrenheit ? raw.Value * 9.0 / 5.0 + 32.0 : raw.Value;
-                try { return val.ToString(m.Groups[1].Value); } catch { return val.ToString("F1"); }
+                try { return val.ToString(m.Groups["format"].Value); } catch { return val.ToString("F1"); }
             });
 
             result = Regex.Replace(result, @"\{pct:([^}]+)\}", m =>
@@ -939,6 +965,15 @@ namespace GGSystemMonitor
         private static int GetNativeOledTextElementCols(string element)
         {
             if (string.IsNullOrEmpty(element)) return 0;
+            // The native text protocol budgets display columns as well as UTF-16
+            // units. Kana and kanji occupy two columns, even when encoded in one unit.
+            int scalar = char.IsSurrogatePair(element, 0) ? char.ConvertToUtf32(element, 0) : element[0];
+            if (scalar is (>= 0x3000 and <= 0x303E) or (>= 0x3041 and <= 0x30FF) or // punctuation, kana
+                (>= 0x31F0 and <= 0x321E) or (>= 0x3220 and <= 0x3247) or (>= 0x3250 and <= 0x4DBF) or // phonetic extensions, enclosed forms, CJK Ext A
+                (>= 0x4E00 and <= 0x9FFF) or (>= 0xF900 and <= 0xFAFF) or // unified and compatibility ideographs
+                (>= 0xFF01 and <= 0xFF60) or (>= 0xFFE0 and <= 0xFFE6) or // fullwidth forms (halfwidth kana stay narrow)
+                (>= 0x1B000 and <= 0x1B122) or (>= 0x20000 and <= 0x2FFFD) or (>= 0x30000 and <= 0x3FFFD))
+                return 2;
             return OLED_WIDE_TEXT_GLYPHS.IndexOf(element, StringComparison.Ordinal) >= 0 ? 2 : 1;
         }
 
@@ -1076,7 +1111,57 @@ namespace GGSystemMonitor
             return AppendIndicator(line, DEFAULT_CAPS_LOCK_INDICATOR, 1);
         }
 
-        private static void BuildAndSendDisplay(long now)
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LastInputInfo
+        {
+            public uint Size, Time;
+        }
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern bool GetLastInputInfo(ref LastInputInfo info);
+
+        private static bool IsOledIdle()
+        {
+            if (settings.OledIdleMinutes <= 0) return false;
+            var input = new LastInputInfo { Size = (uint)Marshal.SizeOf<LastInputInfo>() };
+            return GetLastInputInfo(ref input) &&
+                OledTimeoutReached(settings.OledIdleMinutes, unchecked((uint)Environment.TickCount), input.Time);
+        }
+
+        internal static bool OledTimeoutReached(int minutes, uint now, uint lastInput) =>
+            minutes > 0 && unchecked(now - lastInput) >= (long)minutes * 60000;
+
+        private static long? _lastIdleEvent;
+        private static int UpdateOledDisplay(long now, bool idle)
+        {
+            if (!idle)
+            {
+                _lastIdleEvent = null;
+                return BuildAndSendDisplay(now);
+            }
+
+            if (!EnsureScreenBinding(now)) return OLED_UPDATE_INTERVAL_MS;
+            long sinceEvent = _lastIdleEvent.HasValue ? now - _lastIdleEvent.Value : long.MaxValue;
+            if (sinceEvent < 5000) return OLED_UPDATE_INTERVAL_MS;
+
+            // GG releases the screen after 15 seconds of silence. Repaint after a
+            // long gap (e.g. system sleep), otherwise keep the blank frame alive.
+            bool sent = sinceEvent >= 15000
+                ? PostJsonText("/game_event", _bitmapFrame
+                    ? BuildImageEventJson(new byte[OLED_IMAGE_WIDTH * OLED_IMAGE_HEIGHT / 8])
+                    : BuildTextEventJson(" ", " "))
+                : PostJsonText("/game_heartbeat", "{\"game\":\"" + APP_NAME + "\"}");
+            _lastIdleEvent = sent ? (long?)now : null;
+            return OLED_UPDATE_INTERVAL_MS;
+        }
+
+        private static bool EnsureScreenBinding(long now)
+        {
+            if (!_bindingReady && now >= _nextBindAttempt) BindEvent();
+            return _bindingReady;
+        }
+
+        private static int BuildAndSendDisplay(long now)
         {
             lock (DisplayLock)
             {
@@ -1087,16 +1172,13 @@ namespace GGSystemMonitor
                 bool update = AvailableVersion != null && settings.ShowUpdateNotifications && _updateNotifCycle >= 10000;
                 bool special = test || update;
                 var thermal = special ? default : SelectThermalAlerts(a.Item, b.Item, ThermalAlerts);
-                if (!_bindingReady)
-                {
-                    if (now < _nextBindAttempt) return;
-                    BindEvent();
-                    if (!_bindingReady) return;
-                }
+                if (!EnsureScreenBinding(now)) return OLED_UPDATE_INTERVAL_MS;
                 Font topFont = _bitmapFrame ? (special ? _oledFont : GetWidgetFont(a.Item)) : null;
                 Font bottomFont = _bitmapFrame ? (special ? _oledFont : GetWidgetFont(b.Item)) : null;
                 bool capsLock = settings.ShowCapsLockIndicator && capsLockToggled;
                 string topSuffix, bottomSuffix = "", line1, line2;
+                int topOffset = -1, bottomOffset = -1;
+                int nextUpdate = OLED_UPDATE_INTERVAL_MS;
                 if (special)
                 {
                     topSuffix = test || capsLock ? DEFAULT_CAPS_LOCK_INDICATOR : "";
@@ -1105,12 +1187,13 @@ namespace GGSystemMonitor
                 }
                 else
                 {
-                    line1 = BuildWidgetLine(a, now, topFont, capsLock, out topSuffix, thermal.Top);
-                    line2 = BuildWidgetLine(b, now, bottomFont, false, out bottomSuffix, thermal.Bottom);
+                    line1 = BuildWidgetLine(a, now, topFont, capsLock, out topSuffix, thermal.Top, out topOffset, ref nextUpdate);
+                    line2 = BuildWidgetLine(b, now, bottomFont, false, out bottomSuffix, thermal.Bottom, out bottomOffset, ref nextUpdate);
                 }
                 if (_bitmapFrame) SendToOledImage(line1, line2, topFont, bottomFont, topSuffix, bottomSuffix,
-                    !special && IsWeatherWidget(a.Item), !special && IsWeatherWidget(b.Item));
+                    !special && IsWeatherWidget(a.Item), !special && IsWeatherWidget(b.Item), topOffset, bottomOffset);
                 else SendToOled(AddNativeSuffix(line1, topSuffix), AddNativeSuffix(line2, bottomSuffix));
+                return nextUpdate;
             }
         }
 
@@ -1118,14 +1201,14 @@ namespace GGSystemMonitor
             PadRightForOledText(line, SCREEN_COLS - GetIndicatorLogicalCols(suffix)) + suffix;
 
         private static void SendToOledImage(string line1, string line2, Font top, Font bottom, string topSuffix, string bottomSuffix,
-            bool topWeather = false, bool bottomWeather = false)
+            bool topWeather = false, bool bottomWeather = false, int topOffset = -1, int bottomOffset = -1)
         {
             PostJsonText("/game_event", BuildImageEventJson(RenderOledBitmap(line1, line2, top, bottom, topSuffix, bottomSuffix,
-                topWeather, bottomWeather)));
+                topWeather, bottomWeather, topOffset, bottomOffset)));
         }
 
         private static byte[] RenderOledBitmap(string line1, string line2, Font top, Font bottom, string topSuffix, string bottomSuffix,
-            bool topWeather, bool bottomWeather)
+            bool topWeather, bool bottomWeather, int topOffset, int bottomOffset)
         {
             int height = OLED_IMAGE_HEIGHT;
             if (_oledFrameBuffer == null || _oledFrameBuffer.Height != height)
@@ -1133,7 +1216,7 @@ namespace GGSystemMonitor
                 _oledFrameBuffer?.Dispose();
                 _oledFrameBuffer = new OledFrameBuffer(height);
             }
-            return _oledFrameBuffer.Draw(line1, line2, top, bottom, topSuffix, bottomSuffix, topWeather, bottomWeather);
+            return _oledFrameBuffer.Draw(line1, line2, top, bottom, topSuffix, bottomSuffix, topWeather, bottomWeather, topOffset, bottomOffset);
         }
 
         private sealed class OledFrameBuffer : IDisposable
@@ -1141,7 +1224,7 @@ namespace GGSystemMonitor
             private readonly Bitmap bitmap;
             private readonly byte[] pixels;
             private (string Top, string Bottom, Font TopFont, Font BottomFont, string TopSuffix, string BottomSuffix,
-                bool TopWeather, bool BottomWeather) last;
+                bool TopWeather, bool BottomWeather, int TopOffset, int BottomOffset) last;
             private bool hasFrame;
             private string imageDataJson;
 
@@ -1159,19 +1242,19 @@ namespace GGSystemMonitor
             internal string ImageDataJson => imageDataJson ?? (imageDataJson = EncodeImageData(Packed));
 
             internal byte[] Draw(string line1, string line2, Font top, Font bottom, string topSuffix, string bottomSuffix,
-                bool topWeather, bool bottomWeather)
+                bool topWeather, bool bottomWeather, int topOffset, int bottomOffset)
             {
-                var key = (line1, line2, top, bottom, topSuffix, bottomSuffix, topWeather, bottomWeather);
+                var key = (line1, line2, top, bottom, topSuffix, bottomSuffix, topWeather, bottomWeather, topOffset, bottomOffset);
                 if (hasFrame && key.Equals(last)) return Packed;
 
-                var nativeTop = top == null ? LayoutNativeBitmapLine(line1, topSuffix) : null;
-                var nativeBottom = bottom == null ? LayoutNativeBitmapLine(line2, bottomSuffix) : null;
+                var nativeTop = top == null ? LayoutNativeBitmapLine(line1, topSuffix, topOffset) : null;
+                var nativeBottom = bottom == null ? LayoutNativeBitmapLine(line2, bottomSuffix, bottomOffset) : null;
                 Array.Clear(Packed, 0, Packed.Length);
                 using (var graphics = Graphics.FromImage(bitmap))
                 {
                     PrepareOledGraphics(graphics);
-                    DrawOledImageLine(Packed, graphics, top, line1, topSuffix, 0, Height / 2, nativeTop, topWeather);
-                    DrawOledImageLine(Packed, graphics, bottom, line2, bottomSuffix, Height / 2, Height / 2, nativeBottom, bottomWeather);
+                    DrawOledImageLine(Packed, graphics, top, line1, topSuffix, 0, Height / 2, nativeTop, topWeather, topOffset);
+                    DrawOledImageLine(Packed, graphics, bottom, line2, bottomSuffix, Height / 2, Height / 2, nativeBottom, bottomWeather, bottomOffset);
                 }
 
                 // Reuse one packed frame and one pixel buffer, even as the content scrolls.
@@ -1240,13 +1323,21 @@ namespace GGSystemMonitor
             }
 
             float width;
-            using (var bmp = new Bitmap(1, 1, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
-            using (var g = Graphics.FromImage(bmp))
-            using (var format = CreateOledStringFormat())
+            if (font == null)
             {
-                PrepareOledGraphics(g);
-                width = inlineIcons ? LayoutCustomBitmapText(g, font, format, text, weather) :
-                    g.MeasureString(text, font, PointF.Empty, format).Width;
+                width = GetTextElements(text).Sum(element => NativeBitmapGlyphCols(element, NativeOledPixelFont.FindGlyph(element)))
+                    * NativeOledPixelFont.CellWidth;
+            }
+            else
+            {
+                using (var bmp = new Bitmap(1, 1, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                using (var g = Graphics.FromImage(bmp))
+                using (var format = CreateOledStringFormat())
+                {
+                    PrepareOledGraphics(g);
+                    width = inlineIcons ? LayoutCustomBitmapText(g, font, format, text, weather) :
+                        g.MeasureString(text, font, PointF.Empty, format).Width;
+                }
             }
 
             CacheOledFontAdvance(key, width);
@@ -1299,7 +1390,7 @@ namespace GGSystemMonitor
         }
 
         private static void DrawOledImageLine(byte[] packed, Graphics g, Font font, string line, string suffix, int y,
-            int rowHeight, List<NativePixelGlyph> nativeGlyphs, bool weather)
+            int rowHeight, List<NativePixelGlyph> nativeGlyphs, bool weather, int offset)
         {
             using (var format = CreateOledStringFormat())
             {
@@ -1311,14 +1402,23 @@ namespace GGSystemMonitor
                     if (nativeGlyphs != null)
                         DrawNativeFallbackGlyphs(g, nativeGlyphs, Brushes.White, y, rowHeight, format);
                     else if (!string.IsNullOrEmpty(line))
-                        LayoutCustomBitmapText(g, font, format, line, weather, packed, Brushes.White, y, rowHeight, textWidth);
+                    {
+                        LayoutCustomBitmapText(g, font, format, line, weather, packed, Brushes.White, y, rowHeight, textWidth, -Math.Max(0, offset));
+                        if (offset >= 0)
+                        {
+                            int nextStart = TitleCycleWidth(font, line) - offset;
+                            if (nextStart < textWidth)
+                                LayoutCustomBitmapText(g, font, format, line, weather, packed, Brushes.White, y, rowHeight, textWidth, nextStart);
+                        }
+                    }
                 }
                 finally { g.Restore(state); }
             }
         }
 
-        private static string BuildWidgetLine(LineSelection selection, long now, Font font, bool caps, out string suffix, GpuThermalAlert thermal)
+        private static string BuildWidgetLine(LineSelection selection, long now, Font font, bool caps, out string suffix, GpuThermalAlert thermal, out int offset, ref int nextUpdate)
         {
+            offset = -1;
             var item = selection.Item;
             var reading = GetWidgetReading(item);
             suffix = caps ? DEFAULT_CAPS_LOCK_INDICATOR : "";
@@ -1337,9 +1437,32 @@ namespace GGSystemMonitor
                     suffix = (_blinkPhase < 2 ? TEMPERATURE_WARNING_INDICATOR : "") + suffix;
             }
             if (item == null) return "";
-            return ScrollWidgetText(GetItemContent(item, reading), font, budget, selection.Elapsed(now), selection.Duration,
-                IsWeatherWidget(item));
+            string text = GetItemContent(item, reading);
+            if (UsesPixelScroll(item))
+            {
+                int available = BitmapTextWidth(budget) - (font == null ? NativeBitmapTextX : 1);
+                if (selection.Duration > 0 && MeasureOledText(font, text, true, false) > available)
+                {
+                    int pixels = TitleCycleWidth(font, text);
+                    int duration = selection.Duration;
+                    int elapsed = selection.Elapsed(now) % duration;
+                    offset = (int)((long)elapsed * pixels / duration);
+                    // Slow titles move on their own pixel boundaries. Sampling them every
+                    // 50 ms can turn a uniform 75 ms step into alternating 100/50 ms holds.
+                    int delay = (long)pixels * SCROLL_FRAME_INTERVAL_MS <= duration
+                        ? (int)(((long)(offset + 1) * duration + pixels - 1) / pixels) - elapsed
+                        : SCROLL_FRAME_INTERVAL_MS - elapsed % SCROLL_FRAME_INTERVAL_MS;
+                    nextUpdate = Math.Min(nextUpdate, delay);
+                }
+                return text;
+            }
+            return ScrollWidgetText(text, font, budget, selection.Elapsed(now), selection.Duration, IsWeatherWidget(item));
         }
+
+        private static bool UsesPixelScroll(LineItem item) => item?.ContinuousScroll == true && IsLineItemType(item, "nowplaying");
+
+        private static int TitleCycleWidth(Font font, string title) =>
+            (int)Math.Ceiling(MeasureOledText(font, title, true, false) + MeasureOledText(font, TitleLoopGap, true, false));
 
         private static string ScrollWidgetText(string text, Font font, string suffix, int elapsed, int duration, bool weather = false)
         {
@@ -1493,10 +1616,11 @@ namespace GGSystemMonitor
             bool oldMode = _bitmapFrame;
             ReleaseFrameFonts();
             _oledFont = GetFrameFont(settings?.OledFont, 0);
-            bool HasCustomFont(List<LineItem> line) => line != null && line.Any(item => item != null && !item.Hidden && GetWidgetFont(item) != null);
+            bool NeedsBitmap(List<LineItem> line) => line != null && line.Any(item =>
+                item != null && !item.Hidden && (UsesPixelScroll(item) || GetWidgetFont(item) != null));
             // Keep a stable screen mode even when both currently visible rows
             // use the default font, or a custom-font widget is skipped by a rule.
-            _bitmapFrame = HasCustomFont(settings?.TopLineItems) || HasCustomFont(settings?.BottomLineItems);
+            _bitmapFrame = NeedsBitmap(settings?.TopLineItems) || NeedsBitmap(settings?.BottomLineItems);
             if (oldMode != _bitmapFrame) InvalidateScreenBinding();
             WidgetReadings.Clear();
             ThermalAlerts.Clear();
@@ -2332,7 +2456,7 @@ namespace GGSystemMonitor
                     if (current == last) continue;
                     last = current;
                     capsLockToggled = current;
-                    screenUpdate = 0;
+                    Interlocked.Exchange(ref _refreshDisplay, 1);
                 }
             }) { IsBackground = true };
             thread.Start();

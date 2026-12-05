@@ -29,6 +29,6 @@ using System.Runtime.InteropServices;
 //      Build Number
 //      Revision
 //
-[assembly: AssemblyVersion("3.3.0.0")]
-[assembly: AssemblyFileVersion("3.3.0.0")]
+[assembly: AssemblyVersion(GGSystemMonitor.Program.VERSION)]
+[assembly: AssemblyFileVersion(GGSystemMonitor.Program.VERSION)]
 [assembly: InternalsVisibleTo("Regression")]

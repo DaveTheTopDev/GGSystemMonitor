@@ -15,6 +15,10 @@ if ($LASTEXITCODE) { throw "Build failed" }
 # Never ship local settings, cached hardware, status files, or logs.
 Get-ChildItem -LiteralPath $output -File | Where-Object { $_.Extension -notin @(".exe", ".dll", ".config", ".ico", ".ps1") } | Remove-Item -Force
 Copy-Item -LiteralPath (Join-Path $root "Install.bat") -Destination (Split-Path $output)
+$launcher = Join-Path (Split-Path $output) "Setup.exe"
+$compiler = Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319\csc.exe"
+& $compiler /nologo /target:winexe /platform:anycpu /reference:System.Windows.Forms.dll "/win32icon:$root\GGSystemMonitor_icon.ico" "/out:$launcher" (Join-Path $root "InstallerLauncher.cs")
+if ($LASTEXITCODE) { throw "Setup launcher build failed" }
 Copy-Item -LiteralPath (Join-Path $root "LICENSE") -Destination $output
 Copy-Item -LiteralPath (Join-Path $root "THIRD-PARTY-NOTICES.md") -Destination $output
 # Download only at build time, then ship all prerequisites inside the ZIP.
@@ -56,7 +60,9 @@ if ($SkipZip) {
     Write-Output $output
     return
 }
-$version = (Get-Item -LiteralPath (Join-Path $output "GGSystemMonitor.exe")).VersionInfo
-$zip = Join-Path $root "artifacts\GGSystemMonitor-$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart)-$Runtime.zip"
+. (Join-Path $root "SetupOperations.ps1")
+$version = Get-AppVersion (Join-Path $output "GGSystemMonitor.exe")
+if (-not $version) { throw "Built executable has no file version" }
+$zip = Join-Path $root "artifacts\GGSystemMonitor-$version-$Runtime.zip"
 Compress-Archive -Path (Join-Path $folder "*") -DestinationPath $zip -Force
 Get-FileHash -Algorithm SHA256 -LiteralPath $zip | Format-List

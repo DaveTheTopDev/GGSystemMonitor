@@ -22,16 +22,30 @@ if ($Uninstall -and $PSCommandPath) {
     $InstallDir = Split-Path -Parent $PSCommandPath
 }
 
-# -- Self-elevate silently (no console window) --
+function Start-ElevatedSetup([string]$Arguments, [switch]$WaitForWizard) {
+    $child = Start-Process -FilePath $windowsPowerShell -ArgumentList $Arguments -Verb RunAs -PassThru -ErrorAction Stop
+    try {
+        if ($WaitForWizard) {
+            # Wait for the wizard only. The monitor it starts can run for the whole session.
+            $child.WaitForExit()
+            return $child.ExitCode
+        }
+        return 0
+    } finally { $child.Dispose() }
+}
+
+# Keep install prompts visible in the elevated process. Uninstall runs in the background.
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    $psArgs = "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
+    $windowStyle = if ($Uninstall) { "Hidden" } else { "Normal" }
+    $psArgs = "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle $windowStyle -File `"$PSCommandPath`""
     if ($Uninstall)    { $psArgs += " -Uninstall" }
     if ($DoneFile)     { $psArgs += " -DoneFile `"$DoneFile`"" }
     if ($ExcludePid)   { $psArgs += " -ExcludePid $ExcludePid" }
     if (-not $Uninstall) { $psArgs += " -ExpectedUserSid $([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)" }
     try {
-        Start-Process -FilePath $windowsPowerShell -ArgumentList $psArgs -Verb RunAs -ErrorAction Stop
-        exit 0
+        $status = Start-ElevatedSetup $psArgs -WaitForWizard:(-not $Uninstall)
+        if ($status -ne 0) { Write-SetupLog "Elevated setup exited with code $status." }
+        exit $status
     } catch {
         Write-SetupLog "Elevation failed: $_"
         Add-Type -AssemblyName System.Windows.Forms

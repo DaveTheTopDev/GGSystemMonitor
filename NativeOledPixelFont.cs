@@ -63,7 +63,9 @@ namespace GGSystemMonitor
             // Both the 8- and 16-pixel glyphs and the OLED frame are MSB-first.
             // A glyph can start at any bit, so a 16-pixel row can span three bytes.
             int bytesPerRow = rows.Length / Height;
-            int width = Math.Min(bytesPerRow * CellWidth, right - x);
+            int skip = Math.Max(0, -x);
+            x = Math.Max(0, x);
+            int width = Math.Min(bytesPerRow * CellWidth - skip, right - x);
             if (width <= 0) return;
             int bitShift = x & 7;
             int mask = 0xFFFF << (16 - width);
@@ -71,7 +73,7 @@ namespace GGSystemMonitor
             for (int row = 0, i = 0; row < Height; row++, i += bytesPerRow, pos += stride)
             {
                 int bits = (rows[i] << 8) | (bytesPerRow == 2 ? rows[i + 1] : 0);
-                int chunk = (bits & mask) << (8 - bitShift);
+                int chunk = ((bits << skip) & mask) << (8 - bitShift);
                 frame[pos] |= (byte)(chunk >> 16);
                 if (bitShift + width > 8) frame[pos + 1] |= (byte)(chunk >> 8);
                 if (bitShift + width > 16) frame[pos + 2] |= (byte)chunk;

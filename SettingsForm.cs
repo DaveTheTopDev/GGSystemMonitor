@@ -66,6 +66,7 @@ namespace GGSystemMonitor
         private struct Baseline
         {
             public bool    CapsLock, ShowUpdateNotif;
+            public decimal OledIdleMinutes;
             public decimal Rotation;
             public string  GgPath;
             public string  OledFont, OutputProfile;
@@ -99,6 +100,7 @@ namespace GGSystemMonitor
         private string[]      _cpuTempSensorNames = Array.Empty<string>();
         private string[]      _gpuTempSensorNames = Array.Empty<string>();
         private NumericUpDown _rotationNud;
+        private NumericUpDown _oledIdleMinutes;
 
         // Temperature / type-specific controls (created in BuildTypeExtPanels)
         private CheckBox      _enableCpuWarnCheck, _enableGpuWarnCheck;
@@ -203,6 +205,7 @@ namespace GGSystemMonitor
         {
             CapsLock        = _capsLockCheck.Checked,
             ShowUpdateNotif = _showUpdateCheck.Checked,
+            OledIdleMinutes = _oledIdleMinutes.Value,
             Rotation        = _rotationNud.Value,
             RotateTogether  = _rotateTogether.Checked,
             GgPath          = _ggPathBox.Text,
@@ -221,6 +224,7 @@ namespace GGSystemMonitor
                 cur.DisplayPresetLibrary != _baseline.DisplayPresetLibrary) return true;
             if (cur.CapsLock        != _baseline.CapsLock)        return true;
             if (cur.ShowUpdateNotif != _baseline.ShowUpdateNotif) return true;
+            if (cur.OledIdleMinutes != _baseline.OledIdleMinutes) return true;
             if (cur.Rotation        != _baseline.Rotation)        return true;
             if (cur.RotateTogether  != _baseline.RotateTogether)  return true;
             if (cur.GgPath          != _baseline.GgPath)          return true;
@@ -764,9 +768,10 @@ namespace GGSystemMonitor
             var widgetTitle = WidgetSectionTitle("");
             var deviceLabel = new Label { Text = "Device", AutoSize = true, ForeColor = WidgetMuted };
             var sourcesLabel = new Label { Text = "Sources", AutoSize = true, ForeColor = WidgetMuted };
+            var loopTitle = new CheckBox { Text = "Scroll long titles continuously", AutoSize = true };
             widgetSection.Controls.AddRange(new Control[] { widgetTitle, deviceLabel, deviceCombo, localSensorLabel,
                 localSensorCombo, chkFahrenheit, chkRamMb, sourcesLabel, chkNpSpotify, chkNpYouTube, chkNpOther,
-                lblNotPlaying, txtNotPlaying });
+                lblNotPlaying, txtNotPlaying, loopTitle });
 
             var extrasSection = NewWidgetSection("WidgetExtraSettings");
             var extrasTitle = WidgetSectionTitle("Polling and warnings");
@@ -824,7 +829,7 @@ namespace GGSystemMonitor
                     chkFahrenheit.Visible = chkRamMb.Visible = false;
                     localSensorCombo.Visible = localSensorLabel.Visible = false;
                     btnInfo.Visible = btnInfo.Enabled = false;
-                    lblNotPlaying.Visible = txtNotPlaying.Visible = false;
+                    lblNotPlaying.Visible = txtNotPlaying.Visible = loopTitle.Visible = false;
                     chkNpSpotify.Visible = chkNpYouTube.Visible = chkNpOther.Visible = false;
                     HideExtPanel(_cpuTempExtPanel, ref _cpuTempHost, group);
                     HideExtPanel(_gpuTempExtPanel, ref _gpuTempHost, group);
@@ -845,7 +850,7 @@ namespace GGSystemMonitor
                 chkRamMb.Visible      = isRam;
                 chkRamMb.Enabled      = isRam;
 
-                lblNotPlaying.Visible = txtNotPlaying.Visible = isNowPlaying;
+                lblNotPlaying.Visible = txtNotPlaying.Visible = loopTitle.Visible = isNowPlaying;
                 chkNpSpotify.Visible = chkNpYouTube.Visible = chkNpOther.Visible = isNowPlaying;
 
                 // Populate sensor combo for the selected temperature type
@@ -873,6 +878,7 @@ namespace GGSystemMonitor
                     chkNpSpotify.Checked      = item.NowPlayingSpotify;
                     chkNpYouTube.Checked      = item.NowPlayingYouTube;
                     chkNpOther.Checked        = item.NowPlayingOtherPlayer;
+                    loopTitle.Checked         = item.ContinuousScroll;
                 }
                 if (item.Type == "Text")
                 {
@@ -1007,6 +1013,12 @@ namespace GGSystemMonitor
             };
 
 
+            loopTitle.CheckedChanged += (s, e) =>
+            {
+                if (suppressLabel || !(localList.SelectedItem is LineItem item)) return;
+                item.ContinuousScroll = loopTitle.Checked;
+                EvaluateDirty();
+            };
             chkNpSpotify.CheckedChanged += (s, e) =>
             {
                 if (suppressLabel) return;
@@ -1104,7 +1116,8 @@ namespace GGSystemMonitor
                         chkNpOther.Location = new Point(chkNpYouTube.Right + U(12), y);
                         y = chkNpSpotify.Bottom + U(7);
                         Field(lblNotPlaying, txtNotPlaying, y, 68);
-                        y = txtNotPlaying.Bottom;
+                        loopTitle.Location = new Point(inset, txtNotPlaying.Bottom + U(7));
+                        y = loopTitle.Bottom;
                     }
                     if (weather && _weatherHost == group && _weatherExtPanel != null)
                     {
@@ -1177,6 +1190,9 @@ namespace GGSystemMonitor
         {
             if (string.IsNullOrEmpty(label)) return 0;
             string est = label;
+            string norm = itemType?.ToLower().Replace(" ", "").Replace("_", "") ?? "";
+            if (norm == "cputemperature" || norm == "gputemperature")
+                est = Regex.Replace(est, @"\{(?:cpu|gpu)temp:[^}]*\}", "100.0");
             est = Regex.Replace(est, @"\{temp:[^}]*\}", "100.0");
             est = Regex.Replace(est, @"\{pct:[^}]*\}",  "100");
             est = Regex.Replace(est, @"\{used:[^}]*\}", "16.0");
@@ -1193,7 +1209,6 @@ namespace GGSystemMonitor
             est = est.Replace("{album}",  "Album");
             est = est.Replace("{wicon}",  "☀");
             est = est.Replace("{source}", "♪");
-            string norm = itemType?.ToLower().Replace(" ", "").Replace("_", "") ?? "";
             string valueRepl;
             switch (norm)
             {
@@ -2130,10 +2145,15 @@ namespace GGSystemMonitor
             fontGroup.Controls.Add(fontHint);
             fontGroup.Controls.Add(_fontNotInstalledLabel);
 
+            var idleLabel = new Label { Text = "Blank OLED after", AutoSize = true, Location = new Point(10, 222) };
+            _oledIdleMinutes = new NumericUpDown { Location = new Point(120, 219), Width = 62, Minimum = 0, Maximum = 1440 };
+            var idleUnits = new Label { Text = "minutes without input (0 disables)", AutoSize = true, Location = new Point(190, 222) };
+            tab.Controls.AddRange(new Control[] { idleLabel, _oledIdleMinutes, idleUnits });
+
             var btnReset = new Button
             {
                 Text      = "Reset All Settings to Defaults",
-                Location  = new Point(10, 216),
+                Location  = new Point(10, 258),
                 Size      = new Size(210, 28),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(180, 40, 40),
@@ -2641,6 +2661,8 @@ namespace GGSystemMonitor
                 case "gputemperature":
                     dialogTitle = norm == "cputemperature" ? "CPU Temperature Placeholders" : "GPU Temperature Placeholders";
                     Row("{temp:FORMAT}", "Temperature reading");
+                    Row("{cputemp:FORMAT}", norm == "cputemperature" ? "Selected CPU sensor" : "Automatic CPU sensor");
+                    Row("{gputemp:FORMAT}", norm == "gputemperature" ? "Selected GPU sensor" : "Automatic GPU sensor");
                     y += 6;
                     Note("FORMAT codes: F0 = whole number (72),  F1 = one decimal (72.4),  F2 = two decimals");
                     break;
@@ -2883,6 +2905,8 @@ namespace GGSystemMonitor
 
             Section("TEMPERATURE & USAGE");
             CodeRow("{temp:FORMAT}", "Temperature reading  (CPU / GPU Temperature)");
+            CodeRow("{cputemp:FORMAT}", "CPU reading on either temperature widget");
+            CodeRow("{gputemp:FORMAT}", "GPU reading on either temperature widget");
             CodeRow("{pct:FORMAT}",  "Usage percentage  (CPU / GPU Usage)");
             Gap(8);
 
@@ -2979,6 +3003,7 @@ namespace GGSystemMonitor
             // General
             _capsLockCheck.Checked   = s.ShowCapsLockIndicator;
             _showUpdateCheck.Checked = s.ShowUpdateNotifications;
+            _oledIdleMinutes.Value = Clamp(_oledIdleMinutes, s.OledIdleMinutes);
             _ggPathBox.Text          = s.GGEngineCorePropsPath
                 ?? @"C:/ProgramData/SteelSeries/SteelSeries Engine 3/coreProps.json";
             string savedFont = s.OledFont ?? "";
@@ -3018,6 +3043,8 @@ namespace GGSystemMonitor
             _rotationNud.ValueChanged         += (s, e) => EvaluateDirty();
             _capsLockCheck.CheckedChanged     += (s, e) => EvaluateDirty();
             _showUpdateCheck.CheckedChanged   += (s, e) => EvaluateDirty();
+            _oledIdleMinutes.ValueChanged += (s, e) => EvaluateDirty();
+            WireNudCommit(_oledIdleMinutes);
             _ggPathBox.TextChanged            += (s, e) => EvaluateDirty();
             _rotateTogether.CheckedChanged += (s, e) => EvaluateDirty();
             _oledFontCombo.SelectedIndexChanged += (s, e) => { EvaluateDirty(); WidgetFontDefaultChanged?.Invoke(); };
@@ -3137,6 +3164,7 @@ namespace GGSystemMonitor
             jo["GGEngineCorePropsPath"]   = _ggPathBox.Text;
             jo["ShowCapsLockIndicator"]   = _capsLockCheck.Checked;
             jo["ShowUpdateNotifications"] = _showUpdateCheck.Checked;
+            jo["OledIdleMinutes"] = (int)_oledIdleMinutes.Value;
             jo.Remove("DebugCpuTemperatureOverride");
             jo.Remove("_note_DebugCpuTemperatureOverride");
             StashDisplayPreset(forkDefault: true);
@@ -3179,6 +3207,7 @@ namespace GGSystemMonitor
             UseDisplayPreset(DisplayPreset.DefaultId);
             _capsLockCheck.Checked       = d.ShowCapsLockIndicator;
             _showUpdateCheck.Checked     = d.ShowUpdateNotifications;
+            _oledIdleMinutes.Value = d.OledIdleMinutes;
             _ggPathBox.Text              = d.GGEngineCorePropsPath;
             _oledFontCombo.SelectedIndex = 0;
             if (_outputProfile != null) _outputProfile.SelectedIndex = 0;

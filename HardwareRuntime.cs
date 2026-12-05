@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using LibreHardwareMonitor.Hardware;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -17,6 +18,66 @@ namespace GGSystemMonitor
         private static string _sensorError = "";
         private static readonly Stopwatch SensorClock = Stopwatch.StartNew();
         private static long _lastHardwarePoll = -100000;
+        private static Task _pendingHardwarePoll;
+        private static long _hardwarePollStarted, _nextHardwarePoll, _nextCpuReading, _nextGpuReading;
+
+        // Anchor periodic work to its intended cadence and skip missed deadlines.
+        internal static long NextDeadline(long due, long now, int interval) =>
+            due > now ? now + interval : due + ((now - due) / interval + 1) * interval;
+
+        private static void UpdateHardwareReadings(long now)
+        {
+            bool cpuDue = now >= _nextCpuReading;
+            bool gpuDue = now >= _nextGpuReading;
+            long sampledAt = now;
+            if (_pendingHardwarePoll != null)
+            {
+                if (!_pendingHardwarePoll.IsCompleted) return;
+                var completed = _pendingHardwarePoll;
+                _pendingHardwarePoll = null;
+                completed.GetAwaiter().GetResult();
+                sampledAt = _hardwarePollStarted;
+            }
+            else
+            {
+                if (!cpuDue && !gpuDue) return;
+                if (now >= _nextHardwarePoll)
+                {
+                    int interval = Math.Max(500, Math.Min(GetMinPollInterval("cputemperature"), GetMinPollInterval("gputemperature")));
+                    _nextHardwarePoll = now + interval;
+                    _hardwarePollStarted = now;
+                    _pendingHardwarePoll = Task.Run(RefreshHardware);
+                    return;
+                }
+            }
+
+            if (cpuDue)
+            {
+                _nextCpuReading = NextDeadline(sampledAt, now, GetMinPollInterval("cputemperature"));
+                cpuHardware = ResolveHardware(null, true);
+                gpuHardware = ChooseGpu(_computer.Hardware);
+                cachedCpuTemp = ReadTemperature(cpuHardware, null);
+                try { cachedCpuUsage = GetCpuUsage(); } catch { cachedCpuUsage = null; }
+                try { (cachedRamUsed, cachedRamTotal) = GetRamUsage(); }
+                catch { cachedRamUsed = null; cachedRamTotal = null; }
+                WriteMonitorStatus();
+            }
+            if (gpuDue)
+            {
+                _nextGpuReading = NextDeadline(sampledAt, now, GetMinPollInterval("gputemperature"));
+                PollThermalAlerts(settings, now);
+            }
+            CacheConfiguredWidgetReadings();
+        }
+
+        private static void CacheConfiguredWidgetReadings()
+        {
+            WidgetReadings.Clear();
+            foreach (var line in new[] { settings.TopLineItems, settings.BottomLineItems })
+                if (line != null)
+                    foreach (var item in line)
+                        if (item != null && !item.Hidden && SupportsNumericRules(item)) GetWidgetReading(item);
+        }
         private static readonly object LogLock = new object();
         private static void AppendLog(string text)
         {
@@ -146,10 +207,24 @@ namespace GGSystemMonitor
             int interval = Math.Max(500, Math.Min(GetMinPollInterval("cputemperature"), GetMinPollInterval("gputemperature")));
             if (SensorClock.ElapsedMilliseconds - _lastHardwarePoll < interval) return;
             _lastHardwarePoll = SensorClock.ElapsedMilliseconds;
+            RefreshHardware();
+        }
+
+        private static void RefreshHardware()
+        {
             _sensorError = "";
             foreach (var hw in WalkHardware(_computer.Hardware))
                 try { hw.Update(); } catch (Exception ex) { _sensorError = ex.GetType().Name + ": " + ex.Message; }
         }
+        internal static WidgetReading ReadWidgetTemperatures(LineItem item, IHardware device, IHardware otherDevice)
+        {
+            var thresholds = GetWidgetTemperatureThresholds(item, device?.Name);
+            string otherToken = IsLineItemType(item, "cputemperature") ? "{gputemp:" : "{cputemp:";
+            double? other = item.Label?.Contains(otherToken) == true ? ReadTemperature(otherDevice, null) : null;
+            return new WidgetReading(ReadTemperature(device, item.SensorOverride), thresholds.Warning, thresholds.Critical,
+                otherTemperature: other);
+        }
+
         private static double? ReadTemperature(IHardware hw, string selected)
         {
             var sensors = Sensors(hw).Where(s => s.SensorType == SensorType.Temperature);

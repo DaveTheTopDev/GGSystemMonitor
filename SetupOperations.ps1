@@ -2,9 +2,8 @@
 function Get-AppVersion($path) {
     try {
         $raw = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($path).FileVersion
-        $p   = ($raw -split '\.')
-        if ($p.Count -ge 3) { return "$($p[0]).$($p[1]).$($p[2])" }
-        return $raw
+        # Preserve nonzero fork revisions while displaying legacy x.y.z.0 as x.y.z.
+        return ($raw -replace '^(\d+\.\d+\.\d+)\.0$', '$1')
     } catch { return "" }
 }
 

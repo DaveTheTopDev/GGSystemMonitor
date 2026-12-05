@@ -7,13 +7,13 @@
 **Bring hardware sensor data and live widgets to your SteelSeries keyboard OLED screen.**  
 A fully automated, installer-based Windows app that hooks into SteelSeries GG software and displays live system metrics, weather, media, time, and more - right on your Apex Pro's OLED display.
 
-[![Version](https://img.shields.io/badge/version-v3.3.0-brightgreen?style=for-the-badge)](https://github.com/DaveTheTopDev/GGSystemMonitor/releases)
+![Fork build](https://img.shields.io/badge/fork_build-v3.3.0.1-brightgreen?style=for-the-badge)
 [![Platform](https://img.shields.io/badge/platform-Windows-blue?style=for-the-badge&logo=windows)](https://github.com/DaveTheTopDev/GGSystemMonitor)
 [![Language](https://img.shields.io/badge/language-C%23%20.NET-purple?style=for-the-badge&logo=dotnet)](https://github.com/DaveTheTopDev/GGSystemMonitor)
 [![RAM](https://img.shields.io/badge/memory-lightweight-orange?style=for-the-badge)](https://github.com/DaveTheTopDev/GGSystemMonitor)
 [![License](https://img.shields.io/badge/license-GPL%203.0-gray?style=for-the-badge)](LICENSE)
 
-### [⬇️ Download Latest Release](https://github.com/DaveTheTopDev/GGSystemMonitor/releases/download/3.3.0/GGSystemMonitorRelease-V3.3.0.zip)
+### [Upstream releases](https://github.com/DaveTheTopDev/GGSystemMonitor/releases)
 
 </div>
 
@@ -25,13 +25,19 @@ A fully automated, installer-based Windows app that hooks into SteelSeries GG so
 
 ## Installation
 
-1. **Download** the latest release zip from the [Releases](https://github.com/DaveTheTopDev/GGSystemMonitor/releases) page and extract it
-2. **Run** `Install.bat` at the top of the extracted folder - the installer will launch and guide you through setup
+1. Extract the fork build ZIP into a local folder.
+2. **Open** `Setup.exe` at the top of the extracted folder and accept the Windows permission prompt. If the wizard fails to open, run `Install.bat` from the same folder for console diagnostics.
 3. When prompted, **accept the UAC dialog** to grant administrator rights (required for CPU temperature reading)
 4. Choose your **install path**, select desired shortcuts, and click **Install**
 5. Setup installs missing **PawnIO** and **.NET Framework 4.8** components from the offline bundle. Restart if requested. Automatic startup is enabled only if you select it.
 
 > ✅ No separate prerequisite downloads are needed. Keep the extracted bundle together; SteelSeries GG must already be installed.
+
+If setup stops before the wizard opens, the launcher keeps its error on screen.
+Check that the ZIP was fully extracted and that you approved the Windows administrator
+prompt. Setup writes diagnostics to `%TEMP%\GGSystemMonitor-install.log` once the
+script starts logging. If Windows reports a policy restriction, keep the exact error
+text for troubleshooting.
 
 ---
 
@@ -39,8 +45,8 @@ A fully automated, installer-based Windows app that hooks into SteelSeries GG so
 
 Updating is simple:
 
-1. **Download** the latest release zip from the [Releases](https://github.com/DaveTheTopDev/GGSystemMonitor/releases) page and extract it
-2. **Run** `Install.bat` at the top of the extracted folder - setup detects your existing installation
+1. Extract the new fork build ZIP into a local folder.
+2. **Open** `Setup.exe` at the top of the extracted folder. Setup detects your existing installation.
 3. Setup preserves settings and startup/shortcut choices. Settings opens after setup closes unless a restart is required.
 
 The same version offers **Repair** to refresh application files without resetting settings.
@@ -65,6 +71,8 @@ The same version offers **Repair** to refresh application files without resettin
 Presets store the two widget lists and rotation settings. Switching presets saves Display changes and applies the selected layout; pending General changes still need **Save**. The first edit to **(default)** opens a new **Custom N** preset and leaves the factory layout untouched. Click **Save** to apply that edit.
 
 Set **Now Playing → Priority and Visibility → Only while playing** to take over a line during playback, or **While media is present** to keep paused tracks visible as well. Temperature takeover defaults to the widget's warning temperature and can be overridden. RAM takeover targets accept percentage, MB, or GB; its normal **Show in rotation** threshold is a percentage. Use **Change priority** to move a widget up or down the ranking: it can join the next level in a tie or move out of a tie into its own level.
+
+In a **Now Playing** widget, enable **Scroll long titles continuously** to move long labels by pixel offsets with a three-space gap between repeats. **Duration (ms)** sets the time for one loop. Moving titles use bitmap frames with a target of 20 updates per second. Labels that fit stay still.
 
 For Weather, **Priority and Visibility → Show in rotation** can include the widget only at or above or only at or below a temperature. The rule uses the widget’s configured location and display units.
 
@@ -242,6 +250,12 @@ The **Display** tab in Settings gives you complete control over what appears on 
 ---
 
 ### Temperature Warnings (Per Widget)
+To show both readings on one line, set a CPU or GPU Temperature widget's label to
+`CPU{cputemp:F0}° | GPU{gputemp:F0}°`. The widget uses its selected device and sensor
+for its own reading and automatic selection for the other. Both readings use the
+widget's temperature unit. An unavailable reading shows `N/A`. The widget's own
+sensor still controls its warning indicator, visibility, and priority.
+
 Temperature warnings are now configured directly inside each temperature widget's settings:
 
 - **Auto Detect** - known models use the built-in temperature database to set alerts below the listed maximum

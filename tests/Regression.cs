@@ -62,6 +62,7 @@ internal static partial class Regression
             Check((bool)Call("IsValidTemperature", (double?)42.5), "accept valid temperature");
             Check((string)Call("NormalizeCpuName", "13th Gen Intel Core i9-13900K") == "Intel Core i9-13900K", "CPU model normalization");
             CheckNewTemperatureLimits();
+            CheckCombinedTemperatureLabels();
             var cpu = Hardware("CPU", "cpu", HardwareType.Cpu, Sensor("CPU Average", "bad", 0), Sensor("CPU Package", "package", 52), Sensor("Core #1", "core", 44));
             Check((double?)Call("ReadTemperature", cpu, null) == 52, "Auto skips zero sensor");
             Check((double?)Call("ReadTemperature", cpu, "/core") == 44, "sensor identifier selection");
@@ -109,6 +110,7 @@ internal static partial class Regression
             CheckStableMixedFontBinding();
             CheckNativePixelFont();
             CheckNativeIndicators();
+            CheckPixelTitleScroll();
             CheckInlineWidgetIcons();
             var formType = P.Assembly.GetType("GGSystemMonitor.SettingsForm");
             using (var form = (Form)Activator.CreateInstance(formType, true))
@@ -145,7 +147,11 @@ internal static partial class Regression
                 CheckWidgetEditor(form, formType, fields, top, settingsPath, args.Contains("--ui-captures"));
                 var profiles = (ComboBox)formType.GetField("_outputProfile", fields).GetValue(form);
                 profiles.SelectedIndex = 1;
+                var idleMinutes = (NumericUpDown)formType.GetField("_oledIdleMinutes", fields).GetValue(form);
+                idleMinutes.Value = 1;
                 formType.GetMethod("SaveSettings", fields).Invoke(form, null);
+                Check((int)JObject.Parse(File.ReadAllText(settingsPath))["OledIdleMinutes"] == 1,
+                    "General tab saves the selected OLED timeout");
                 Check((string)JObject.Parse(File.ReadAllText(settingsPath))["OutputProfile"] == "arctis", "save preserves experimental output profile");
                 CheckPresetEditor(form, formType, fields, top, settingsPath, args.Contains("--ui-captures"));
                 CheckWidgetListMenus(form, formType, fields, top, settingsPath, args.Contains("--ui-captures"));

@@ -15,7 +15,7 @@ internal static partial class Regression
 {
     private static byte[] RenderBitmapForTest(string first, string second, Font top, Font bottom,
         string topSuffix, string bottomSuffix, bool topWeather = false, bool bottomWeather = false) =>
-        (byte[])Call("RenderOledBitmap", first, second, top, bottom, topSuffix, bottomSuffix, topWeather, bottomWeather);
+        (byte[])Call("RenderOledBitmap", first, second, top, bottom, topSuffix, bottomSuffix, topWeather, bottomWeather, -1, -1);
 
     private static void CheckWidgetEditor(Form form, Type formType, BindingFlags fields, ListBox list, string settingsPath, bool capture)
     {
@@ -150,6 +150,10 @@ internal static partial class Regression
         list.Items.Add(media);
         list.SelectedIndex = 2;
         Application.DoEvents();
+        var loopTitle = unique.Controls.OfType<CheckBox>().Single(c => c.Text == "Scroll long titles continuously");
+        Check(loopTitle.Visible && !loopTitle.Checked, "continuous scrolling is opt-in on Now Playing");
+        loopTitle.Checked = true;
+        Check(media.ContinuousScroll && !cpu.ContinuousScroll, "continuous scrolling belongs to the selected music widget");
         var warning = editor.Controls.OfType<Label>().Single(c => c.Text.Contains("auto-scroll"));
         var labelBox = editor.Controls.OfType<TextBox>().Single();
         Check(unique.Visible && !extra.Visible && editor.Bottom < unique.Top && unique.Bottom < priority.Top,
@@ -886,6 +890,41 @@ internal static partial class Regression
         }
     }
 
+    private static void CheckCombinedTemperatureLabels()
+    {
+        const string label = "CPU{cputemp:F0}° | GPU{gputemp:F0}°";
+        var cpu = Hardware("CPU", "cpu", LibreHardwareMonitor.Hardware.HardwareType.Cpu,
+            Sensor("CPU Package", "package", 51), Sensor("Core #1", "core", 42));
+        var gpu = Hardware("GPU", "gpu", LibreHardwareMonitor.Hardware.HardwareType.GpuNvidia,
+            Sensor("GPU Core", "core", 38), Sensor("GPU Hot Spot", "hot", 95));
+        var item = new LineItem { Type = "CpuTemperature", SensorOverride = "/core", Label = label };
+        string Render(WidgetReading reading) => (string)Call("GetItemContent", item, reading);
+
+        Check(Render(ReadWidgetTemperatures(item, cpu, gpu)) == "CPU42° | GPU38°", "CPU widget combines selected CPU and automatic GPU");
+        Check(Render(ReadWidgetTemperatures(item, cpu, null)) == "CPU42° | GPUN/A°", "missing GPU preserves the CPU reading");
+        item.Type = "GpuTemperature";
+        item.SensorOverride = "/hot";
+        item.UseFahrenheit = true;
+        var reading = ReadWidgetTemperatures(item, gpu, cpu);
+        Check(Render(reading) == "CPU124° | GPU203°", "GPU widget combines automatic CPU and selected GPU in Fahrenheit");
+        item.UseFahrenheit = false;
+        item.Label = "{temp:F0} / {gputemp:F0}";
+        reading = ReadWidgetTemperatures(item, gpu, cpu);
+        Check(Render(reading) == "95 / 95" && !reading.OtherTemperature.HasValue, "own sensor alias preserves temp and needs no CPU reading");
+        item.Label = label;
+        item.SensorOverride = "missing";
+        Check(Render(ReadWidgetTemperatures(item, gpu, cpu)) == "CPU51° | GPUN/A°", "missing selected sensor preserves the other device");
+
+        item.PriorityMode = (int)WidgetPriority.Threshold;
+        item.PriorityThreshold = 80;
+        var media = new LineItem { Type = "NowPlaying", PriorityMode = (int)WidgetPriority.MediaPlaying, PriorityRank = 1 };
+        item.PriorityRank = 2;
+        int timerRank = EvaluateWidgetRule(media, default, true, true).Priority;
+        Check(timerRank > 0 && EvaluateWidgetRule(item, new WidgetReading(95, otherTemperature: 42), true, true).Priority > timerRank &&
+            EvaluateWidgetRule(item, new WidgetReading(42, otherTemperature: 95), true, true).Priority == 0,
+            "only the widget's own temperature can take priority over playback");
+    }
+
     private static void CheckIndependentPriorityPeer()
     {
         var media = new LineItem { Type = "NowPlaying", DurationMs = 5000, PriorityMode = (int)WidgetPriority.MediaPlaying };
@@ -961,6 +1000,23 @@ internal static partial class Regression
         Call("ApplyDisplaySettings", config);
         var sameMode = CaptureRequest(() => Call("BuildAndSendDisplay", 3200L));
         Check(sameMode["data"]["frame"]["image-data-128x40"] != null, "saving with the same screen mode does not rebind");
+        Check(new AppSettings().OledIdleMinutes == 60 &&
+            !OledTimeoutReached(60, 3599999, 0) && OledTimeoutReached(60, 3600000, 0) &&
+            !OledTimeoutReached(0, uint.MaxValue, 0) && OledTimeoutReached(1, 59999, uint.MaxValue),
+            "OLED idle timeout defaults to one hour, supports disabling and handles clock wrap");
+        var dark = CaptureRequest(() => Call("UpdateOledDisplay", 3500L, true));
+        var black = dark["data"]["frame"]["image-data-128x40"].Values<int>().ToArray();
+        Check(black.Length == 640 && black.All(pixel => pixel == 0), "idle bitmap has no lit pixels");
+        Call("UpdateOledDisplay", 4000L, true);
+        var keepalive = CaptureRequest(() => Call("UpdateOledDisplay", 8500L, true));
+        Check(keepalive.Count == 1 && (string)keepalive["game"] == "CUSTOM_SYSTEM_MONITOR",
+            "idle screen stays blank between keepalives");
+        var afterSleep = CaptureRequest(() => Call("UpdateOledDisplay", 25000L, true));
+        Check(afterSleep["data"]["frame"]["image-data-128x40"].Values<int>().SequenceEqual(black),
+            "idle screen repaints black after a long gap");
+        var awake = CaptureRequest(() => Call("UpdateOledDisplay", 25250L, false));
+        Check(awake["data"]["frame"]["image-data-128x40"].Values<int>().Any(pixel => pixel != 0),
+            "first active refresh restores the display");
 
         var nativeConfig = new AppSettings { TopLineItems = new List<LineItem> { native }, BottomLineItems = new List<LineItem> { gpu } };
         Call("ApplyDisplaySettings", nativeConfig);
@@ -969,6 +1025,9 @@ internal static partial class Regression
         Check((string)nativeBind["handlers"][0]["device-type"] == "keyboard", "all-native presets keep the real keyboard text mode");
         rotation.Update(nativeConfig, 0, item => new WidgetRule(true));
         var nativeFrame = CaptureRequest(() => Call("BuildAndSendDisplay", 0L));
+        var blankText = CaptureRequest(() => Call("UpdateOledDisplay", 500L, true))["data"]["frame"];
+        Check((string)blankText["text_line_1"] == " " && (string)blankText["text_line_2"] == " ",
+            "OLED timeout clears both native text lines");
         Check((string)nativeFrame["data"]["frame"]["text_line_1"] == "TOP SAMPLE" &&
             (string)nativeFrame["data"]["frame"]["text_line_2"] == "GPU: 45 C", "native frame retains its original text path and content");
         nativeConfig.OledFont = "Courier New";
@@ -1017,8 +1076,8 @@ internal static partial class Regression
         clock.Update(config, 6300, Rule);
         Check(clock.Top.Item == gpu && clock.Bottom.Item == peer && clock.Top.Elapsed(6300) == 300,
             "non-media priority also loops without dropping its priority");
-        var topFrame = (string)Call("BuildWidgetLine", clock.Top, 6300L, null, true, null, selected.Top);
-        var peerFrame = (string)Call("BuildWidgetLine", clock.Bottom, 6300L, null, false, null, selected.Bottom);
+        var topFrame = (string)Call("BuildWidgetLine", clock.Top, 6300L, null, true, null, selected.Top, 0, 250);
+        var peerFrame = (string)Call("BuildWidgetLine", clock.Bottom, 6300L, null, false, null, selected.Bottom, 0, 250);
         Check(topFrame.StartsWith("HOTSPOT:") && peerFrame == "Other line", "rendered hotspot leaves the peer's content untouched");
         alert.Observe(65, null, 6500);
         Check(!alert.Active && SelectThermalAlerts(gpu, peer, alerts).Top == null, "missing hotspot does not leave a stale alert on screen");
@@ -1105,6 +1164,102 @@ internal static partial class Regression
         }
     }
 
+    private static void CheckPixelTitleScroll()
+    {
+        const string title = "▶ 夜明けのうた — A scrolling title with an icon";
+        const string caps = "\U0001F845";
+        var titleField = P.GetField("_nowPlayingTitle", Flags);
+        var capsField = P.GetField("capsLockToggled", Flags);
+        var previousTitle = titleField.GetValue(null);
+        var previousCaps = capsField.GetValue(null);
+        var previousSettings = P.GetField("settings", Flags).GetValue(null);
+        var pollField = P.GetField("_pendingHardwarePoll", Flags);
+        var previousPoll = pollField.GetValue(null);
+        var heldPoll = new System.Threading.Tasks.TaskCompletionSource<bool>();
+        try
+        {
+            pollField.SetValue(null, heldPoll.Task);
+            Check(NextDeadline(100, 114, 50) == 150 && NextDeadline(150, 710, 50) == 750,
+                "late frames keep their phase and skip missed deadlines");
+            capsField.SetValue(null, true);
+            foreach (string family in new[] { "", "Segoe UI" })
+            {
+                titleField.SetValue(null, title);
+                var media = new LineItem { Type = "NowPlaying", ContinuousScroll = true, Label = "{title}", FontFamily = family };
+                var config = new AppSettings { TopLineItems = new List<LineItem> { media },
+                    BottomLineItems = new List<LineItem> { new LineItem { Type = "Text", Label = "01:25" } } };
+                Call("ApplyDisplaySettings", config);
+                Check((bool)P.GetField("_bitmapFrame", Flags).GetValue(null), "moving titles select bitmap output: " + family);
+                CaptureRequest(() => Call("BindEvent"));
+                var font = (Font)Call("GetWidgetFont", media);
+                int cyclePixels = (int)Call("TitleCycleWidth", font, title);
+                media.DurationMs = cyclePixels * 10; // One pixel per 10 ms makes offsets deterministic.
+                var rotation = (DisplayRotation)P.GetField("Rotation", Flags).GetValue(null);
+                int interval = 0;
+                byte[] Frame(long now)
+                {
+                    Call("UpdateHardwareReadings", now);
+                    rotation.Update(config, now, item => new WidgetRule(true));
+                    var message = CaptureRequest(() => interval = (int)Call("BuildAndSendDisplay", now));
+                    return message["data"]["frame"]["image-data-128x40"].Values<byte>().ToArray();
+                }
+                bool Pixel(byte[] image, int x, int y) => (image[16 * y + x / 8] & (128 >> (x % 8))) != 0;
+                bool MovesOnePixel(byte[] before, byte[] after) =>
+                    Enumerable.Range(0, 20).All(y => Enumerable.Range(2, 108).All(x => Pixel(after, x, y) == Pixel(before, x + 1, y)));
+                var first = Frame(0);
+                var second = Frame(10);
+                var lastReading = new LineItem { Type = "CpuTemperature" };
+                var readings = (Dictionary<LineItem, WidgetReading>)P.GetField("WidgetReadings", Flags).GetValue(null);
+                readings[lastReading] = new WidgetReading(95, 80, 90);
+                var reading = (WidgetReading)Call("GetWidgetReading", lastReading);
+                Check(ReferenceEquals(heldPoll.Task, pollField.GetValue(null)) && reading.Value == 95 && reading.Warning == 80,
+                    "frames continue during a pending sensor poll and the last temperature and threshold stay available");
+                var nearWrap = Frame(media.DurationMs - 10);
+                var wrapped = Frame(media.DurationMs);
+                Check(interval == 50 && !first.SequenceEqual(second) && MovesOnePixel(first, second),
+                    "long title moves by one pixel inside the play icon: " + family);
+                Check(wrapped.SequenceEqual(first) && MovesOnePixel(nearWrap, wrapped), "loop seam advances by one pixel: " + family);
+                var arrow = RenderBitmapForTest("", "", font, null, caps, "").ToArray();
+                var middle = Frame(media.DurationMs + 500);
+                Check(new[] { first, second, nearWrap, middle }.All(frame =>
+                    Enumerable.Range(0, 20).All(y => Enumerable.Range(114, 14).All(x => Pixel(frame, x, y) == Pixel(arrow, x, y))) &&
+                    frame.Skip(320).SequenceEqual(first.Skip(320))), "scroll leaves Caps Lock and the timer row in place: " + family);
+                titleField.SetValue(null, "OK");
+                var shortTitle = Frame(media.DurationMs + 550);
+                Check(shortTitle.SequenceEqual(Frame(media.DurationMs + 600)) && interval == 250,
+                    "fitting replacement title stays still and returns to normal update rate: " + family);
+                titleField.SetValue(null, title);
+                media.DurationMs = cyclePixels * 75 + cyclePixels / 3;
+                config = new AppSettings { TopLineItems = config.TopLineItems, BottomLineItems = config.BottomLineItems };
+                Call("ApplyDisplaySettings", config);
+                long due = 100000;
+                var previous = Frame(due);
+                bool evenlySpaced = true;
+                for (int step = 1; step <= 8; step++)
+                {
+                    due += interval;
+                    long expected = 100000L + ((long)step * media.DurationMs + cyclePixels - 1) / cyclePixels;
+                    var current = Frame(due);
+                    evenlySpaced &= due == expected && MovesOnePixel(previous, current);
+                    previous = current;
+                }
+                Check(evenlySpaced, "slow title advances one pixel on each fractional pixel deadline: " + family);
+                int plannedDelay = interval;
+                var late = Frame(due + 9);
+                Check(late.SequenceEqual(previous) && interval == plannedDelay - 9,
+                    "an intervening refresh keeps the original next pixel deadline: " + family);
+            }
+        }
+        finally
+        {
+            heldPoll.SetResult(true);
+            pollField.SetValue(null, previousPoll);
+            titleField.SetValue(null, previousTitle);
+            capsField.SetValue(null, previousCaps);
+            Call("ApplyDisplaySettings", previousSettings);
+        }
+    }
+
     private static void CheckNativeIndicators()
     {
         const string caps = "\U0001F845", warn = "\u26A0", critical = "\U0001F525";
@@ -1144,6 +1299,21 @@ internal static partial class Regression
             }
         }
         string nativeSuffix = (string)Call("AddNativeSuffix", "CPU", warn + caps);
+        const string japaneseTitle = "A夜明けのうた・アオイ空と星B";
+
+        {
+            bool ArrowAtRightEdge(int elapsed)
+            {
+                string window = (string)Call("ApplyNativeTextScroll", japaneseTitle, 14, elapsed, 5000, false);
+                string line = (string)Call("AddNativeSuffix", window, caps);
+                string prefix = line.Substring(0, line.Length - caps.Length);
+                return line.EndsWith(caps, StringComparison.Ordinal) && prefix.Sum(c => c < 128 ? 1 : 2) == 14;
+            }
+            Check(Enumerable.Range(0, 51).All(i => ArrowAtRightEdge(i * 100)),
+                "Japanese title reserves the Caps Lock column during native text scrolling");
+        }
+        Check((int)Call("GetNativeOledTextElementCols", "ｶ") == 1 && (int)Call("GetNativeOledTextElementCols", "𠮷") == 2,
+            "halfwidth katakana and supplementary kanji have distinct widths");
         Check(nativeSuffix == "CPU" + new string(' ', 9) + warn + caps,
             "all-native text mode keeps the original indicator characters and spacing");
     }
