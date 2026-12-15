@@ -69,7 +69,7 @@ namespace GGSystemMonitor
             public decimal Rotation;
             public string  GgPath;
             public string  OledFont, OutputProfile;
-            public bool RotateTogether;
+            public bool RotateTogether, ForceSyncCycles;
             public string  TopItemsJson, BottomItemsJson;
             public string ActiveDisplayPreset, DisplayPresetLibrary;
         }
@@ -154,16 +154,6 @@ namespace GGSystemMonitor
             InitializeTray();
             UpdateStatus();
             RefreshHardwareDetection();
-
-            var updatePopupTimer = new System.Windows.Forms.Timer { Interval = 2500 };
-            updatePopupTimer.Tick += (s, e) =>
-            {
-                updatePopupTimer.Stop();
-                updatePopupTimer.Dispose();
-                string v = Program.AvailableVersion;
-                if (v != null) ShowUpdateDialog(v);
-            };
-            updatePopupTimer.Start();
         }
 
         // ----------------------------------------------------------------
@@ -205,6 +195,7 @@ namespace GGSystemMonitor
             ShowUpdateNotif = _showUpdateCheck.Checked,
             Rotation        = _rotationNud.Value,
             RotateTogether  = _rotateTogether.Checked,
+            ForceSyncCycles = _forceSyncCycles.Checked,
             GgPath          = _ggPathBox.Text,
             OledFont        = _oledFontCombo?.SelectedIndex == 0 ? "" : _oledFontCombo?.SelectedItem?.ToString() ?? "",
             OutputProfile = _outputProfile?.SelectedItem?.ToString() ?? "",
@@ -223,6 +214,7 @@ namespace GGSystemMonitor
             if (cur.ShowUpdateNotif != _baseline.ShowUpdateNotif) return true;
             if (cur.Rotation        != _baseline.Rotation)        return true;
             if (cur.RotateTogether  != _baseline.RotateTogether)  return true;
+            if (cur.ForceSyncCycles != _baseline.ForceSyncCycles) return true;
             if (cur.GgPath          != _baseline.GgPath)          return true;
             if (cur.OutputProfile != _baseline.OutputProfile) return true;
             if (cur.OledFont        != _baseline.OledFont)        return true;
@@ -459,7 +451,7 @@ namespace GGSystemMonitor
             {
                 Name     = "DisplayRotationOptions",
                 Location = new Point(8, botGroup.Bottom + 10),
-                Size     = new Size(460, 59)
+                Size     = new Size(460, 83)
             };
             rotRowRef = rotRow;
             rotRow.Controls.Add(new Label { Text = "Rotation interval:", AutoSize = true, Location = new Point(0, 5) });
@@ -491,24 +483,43 @@ namespace GGSystemMonitor
                 Name = "RotateLinesTogether", Text = "Rotate lines together", AutoSize = true,
                 Location = new Point(0, 33), Checked = true
             };
-            const string rotationHint = "Keeps both lines in sync. Each widget pair stays on-screen for the longer of its two durations.";
-            var rotationInfo = CreateBlueInfoButton(new Point(_rotateTogether.Right + 8, 31));
-            rotationInfo.Name = "RotationInfo";
-            rotationInfo.AccessibleName = "About synchronized rotation";
-            rotationInfo.AccessibleDescription = rotationHint;
-            rotationInfo.TabStop = true;
+            _forceSyncCycles = new CheckBox
+            {
+                Name = "ForceSyncLineCycles", Text = "Force sync line cycles", AutoSize = true,
+                Location = new Point(0, 57), Checked = true
+            };
             var hint = new ToolTip
             {
                 InitialDelay = 250, ReshowDelay = 100, AutoPopDelay = 10000, UseAnimation = true, UseFading = true
             };
-            hint.SetToolTip(rotationInfo, rotationHint);
-            rotationInfo.Click += (s, e) => hint.Show(rotationHint, rotationInfo, 0, rotationInfo.Height + 4, 10000);
-            rotationInfo.MouseLeave += (s, e) => hint.Hide(rotationInfo);
-            rotationInfo.LostFocus += (s, e) => hint.Hide(rotationInfo);
-            rotationInfo.Disposed += (s, e) => hint.Dispose();
-            _rotateTogether.SizeChanged += (s, e) => rotationInfo.Left = _rotateTogether.Right + 8;
-            rotRow.Controls.Add(_rotateTogether);
-            rotRow.Controls.Add(rotationInfo);
+            rotRow.Disposed += (s, e) => hint.Dispose();
+            Button AddRotationOption(CheckBox option, string infoName, string accessibleName, string explanation)
+            {
+                rotRow.Controls.Add(option);
+                var info = CreateBlueInfoButton(new Point(option.Right + 8, option.Top - 2));
+                info.Name = infoName;
+                info.AccessibleName = accessibleName;
+                info.AccessibleDescription = explanation;
+                info.TabStop = true;
+                hint.SetToolTip(info, explanation);
+                info.Click += (s, e) => hint.Show(explanation, info, 0, info.Height + 4, 10000);
+                info.MouseLeave += (s, e) => hint.Hide(info);
+                info.LostFocus += (s, e) => hint.Hide(info);
+                rotRow.Controls.Add(info);
+                return info;
+            }
+            var rotationInfo = AddRotationOption(_rotateTogether, "RotationInfo", "About synchronized rotation",
+                "Advances both lines at the same time. Each pair uses the longer widget duration.");
+            var cycleInfo = AddRotationOption(_forceSyncCycles, "ForceSyncCyclesInfo", "About synchronized line cycles",
+                "Holds the shorter line on its last widget until both lines can start their next cycle together.");
+            void AlignRotationInfo()
+            {
+                rotationInfo.Left = cycleInfo.Left = Math.Max(_rotateTogether.Right, _forceSyncCycles.Right) + 8;
+            }
+            _rotateTogether.SizeChanged += (s, e) => AlignRotationInfo();
+            _forceSyncCycles.SizeChanged += (s, e) => AlignRotationInfo();
+            AlignRotationInfo();
+            _rotateTogether.CheckedChanged += (s, e) => _forceSyncCycles.Enabled = _rotateTogether.Checked;
             content.Controls.Add(rotRow);
 
             // Route the wheel by what is under the pointer, not by keyboard focus.
@@ -601,7 +612,7 @@ namespace GGSystemMonitor
             {
                 Name          = isTop ? "TopWidgetList" : "BottomWidgetList",
                 AccessibleName = title,
-                AccessibleDescription = "Right-click or press Shift+F10 for widget actions.",
+                AccessibleDescription = "Click the selected widget again to deselect it. Right-click or press Shift+F10 for widget actions.",
                 Location      = new Point(8, 18),
                 Size          = new Size(348, 100),
                 SelectionMode = SelectionMode.One,
@@ -2132,7 +2143,7 @@ namespace GGSystemMonitor
 
             var btnReset = new Button
             {
-                Text      = "Reset All Settings to Defaults",
+                Text      = "Reset General and Diagnostics",
                 Location  = new Point(10, 216),
                 Size      = new Size(210, 28),
                 FlatStyle = FlatStyle.Flat,
@@ -2964,10 +2975,10 @@ namespace GGSystemMonitor
 
             _displayPresets = (s.DisplayPresets ?? new List<DisplayPreset>())
                 .Where(p => p?.Layout != null && !string.IsNullOrWhiteSpace(p.Id) &&
-                    p.Id != DisplayPreset.DefaultId && !string.IsNullOrWhiteSpace(p.Name))
+                    !DisplayPreset.IsBuiltIn(p.Id) && !string.IsNullOrWhiteSpace(p.Name))
                 .GroupBy(p => p.Id).Select(group => group.First()).ToList();
             string selectedPreset = s.ActiveDisplayPresetId;
-            if (selectedPreset != DisplayPreset.DefaultId && FindPreset(selectedPreset) == null)
+            if (!DisplayPreset.IsBuiltIn(selectedPreset) && FindPreset(selectedPreset) == null)
             {
                 var recovered = new DisplayPreset { Id = Guid.NewGuid().ToString("N"), Name = NextCustomPresetName(), Layout = DisplayLayout.From(s) };
                 _displayPresets.Add(recovered);
@@ -3020,6 +3031,7 @@ namespace GGSystemMonitor
             _showUpdateCheck.CheckedChanged   += (s, e) => EvaluateDirty();
             _ggPathBox.TextChanged            += (s, e) => EvaluateDirty();
             _rotateTogether.CheckedChanged += (s, e) => EvaluateDirty();
+            _forceSyncCycles.CheckedChanged += (s, e) => EvaluateDirty();
             _oledFontCombo.SelectedIndexChanged += (s, e) => { EvaluateDirty(); WidgetFontDefaultChanged?.Invoke(); };
             // Commit typed value immediately so HasChanges() reads the updated Value
             foreach (var nud in new[] { _rotationNud, _cpuWarnNud, _cpuCritNud, _gpuWarnNud, _gpuCritNud, _tempUpdateNud, _gpuTempUpdateNud, _gpuPasteGapNud })
@@ -3166,7 +3178,7 @@ namespace GGSystemMonitor
         private void OnResetDefaultsClick(object sender, EventArgs e)
         {
             var confirm = MessageBox.Show(
-                "This switches Display to (default) and resets General settings. Your custom presets will be kept.\n\nAre you sure?",
+                this, "Reset General and Diagnostics to their defaults? Your active preset and all Display settings will stay as they are.",
                 "Reset Settings",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
@@ -3174,16 +3186,44 @@ namespace GGSystemMonitor
 
             if (confirm != DialogResult.Yes) return;
 
-            var d = new AppSettings();
+            try { ResetNonDisplaySettings(); }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is Newtonsoft.Json.JsonException)
+            {
+                MessageBox.Show(this, "The settings could not be reset.\n\n" + error.Message,
+                    "Reset Settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void ResetNonDisplaySettings()
+        {
+            var defaults = new AppSettings();
+            var document = File.Exists(_settingsPath) ? JObject.Parse(File.ReadAllText(_settingsPath)) : new JObject();
+            document["OutputProfile"] = defaults.OutputProfile;
+            document["GGEngineCorePropsPath"] = defaults.GGEngineCorePropsPath;
+            document["ShowCapsLockIndicator"] = defaults.ShowCapsLockIndicator;
+            document["ShowUpdateNotifications"] = defaults.ShowUpdateNotifications;
+            document["OledFont"] = defaults.OledFont;
+            SettingsManager.WriteFile(_settingsPath, document.ToString(Formatting.Indented));
+
             _loading = true;
-            UseDisplayPreset(DisplayPreset.DefaultId);
-            _capsLockCheck.Checked       = d.ShowCapsLockIndicator;
-            _showUpdateCheck.Checked     = d.ShowUpdateNotifications;
-            _ggPathBox.Text              = d.GGEngineCorePropsPath;
-            _oledFontCombo.SelectedIndex = 0;
-            if (_outputProfile != null) _outputProfile.SelectedIndex = 0;
-            _loading = false;
-            SaveSettings();
+            try
+            {
+                _capsLockCheck.Checked = defaults.ShowCapsLockIndicator;
+                _showUpdateCheck.Checked = defaults.ShowUpdateNotifications;
+                _ggPathBox.Text = defaults.GGEngineCorePropsPath;
+                _oledFontCombo.SelectedIndex = 0;
+                _fontNotInstalledLabel.Visible = false;
+                if (_outputProfile != null) _outputProfile.SelectedIndex = 0;
+                WidgetFontDefaultChanged?.Invoke();
+            }
+            finally { _loading = false; }
+            var current = CaptureBaseline();
+            _baseline.CapsLock = current.CapsLock;
+            _baseline.ShowUpdateNotif = current.ShowUpdateNotif;
+            _baseline.GgPath = current.GgPath;
+            _baseline.OutputProfile = current.OutputProfile;
+            _baseline.OledFont = current.OledFont;
+            EvaluateDirty();
         }
 
         private void OnBrowseClick(object sender, EventArgs e)
@@ -3431,87 +3471,95 @@ namespace GGSystemMonitor
             }
         }
 
-        private void ShowUpdateDialog(string newVersion)
+        internal async System.Threading.Tasks.Task CheckForUpdateOnOpen()
         {
-            using (var dlg = new Form())
+            var update = await Program.CheckForUpdates();
+            if (update == null || Disposing || IsDisposed || !Visible || !update.CanInstall(AppContext.BaseDirectory)) return;
+            // Don't interrupt a settings confirmation (especially uninstall).
+            while (!Disposing && !IsDisposed && Visible &&
+                (_uninstallDialogOpen || Application.OpenForms.Cast<Form>().Any(form => form != this && form.Visible && form.Modal)))
+                await System.Threading.Tasks.Task.Delay(250);
+            if (Disposing || IsDisposed || !Visible) return;
+            if (!ShowUpdateDialog(update)) return;
+            try
             {
-                dlg.Text            = "Update Available";
-                dlg.ClientSize      = new Size(390, 168);
-                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
-                dlg.StartPosition   = FormStartPosition.CenterParent;
-                dlg.MaximizeBox     = false;
-                dlg.MinimizeBox     = false;
-                dlg.BackColor       = Color.FromArgb(245, 245, 248);
-                dlg.Font            = new Font("Segoe UI", 9f);
-                dlg.Icon            = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-
-                var icon = new Label
-                {
-                    Text      = "!",
-                    Font      = new Font("Segoe UI", 22f, FontStyle.Bold),
-                    ForeColor = Color.FromArgb(0, 120, 215),
-                    AutoSize  = true,
-                    Location  = new Point(18, 18)
-                };
-
-                var msg = new Label
-                {
-                    Text      = "A new version of GGSystemMonitor is available.\n\n" +
-                                "Installed:  v" + Program.VERSION + "\n" +
-                                "Available:  v" + newVersion,
-                    AutoSize  = false,
-                    Size      = new Size(300, 80),
-                    Location  = new Point(62, 16),
-                    ForeColor = Color.FromArgb(30, 30, 40)
-                };
-
-                var footer = new Panel
-                {
-                    Dock      = DockStyle.Bottom,
-                    Height    = 50,
-                    BackColor = Color.FromArgb(228, 228, 236)
-                };
-
-                var btnOpen = new Button
-                {
-                    Text      = "Open GitHub",
-                    Size      = new Size(108, 30),
-                    Location  = new Point(390 - 108 - 8, 10),
-                    FlatStyle = FlatStyle.Flat,
-                    BackColor = Color.FromArgb(0, 120, 215),
-                    ForeColor = Color.White,
-                    Font      = new Font("Segoe UI", 9f, FontStyle.Bold)
-                };
-                btnOpen.FlatAppearance.BorderSize = 0;
-                btnOpen.Click += (s, e) =>
-                {
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName        = "https://github.com/DaveTheTopDev/GGSystemMonitor",
-                        UseShellExecute = true
-                    });
-                    dlg.Close();
-                };
-
-                var btnClose = new Button
-                {
-                    Text      = "Close",
-                    Size      = new Size(88, 30),
-                    Location  = new Point(390 - 108 - 8 - 88 - 6, 10),
-                    FlatStyle = FlatStyle.Flat,
-                    BackColor = Color.FromArgb(245, 245, 248)
-                };
-                btnClose.FlatAppearance.BorderColor = Color.FromArgb(185, 185, 198);
-                btnClose.Click += (s, e) => dlg.Close();
-
-                footer.Controls.Add(btnOpen);
-                footer.Controls.Add(btnClose);
-                dlg.Controls.Add(icon);
-                dlg.Controls.Add(msg);
-                dlg.Controls.Add(footer);
-                dlg.ShowDialog(this);
+                if (_isDirty) SaveSettings();
+                update.Start(AppContext.BaseDirectory);
+                Close(); // The updater waits for this process before replacing files.
+            }
+            catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 1223)
+            {
+                // UAC canceled: leave Settings and the running monitor open.
+            }
+            catch (Exception error)
+            {
+                MessageBox.Show(this, "The updater could not start. You can still use this version or run the installer from GitHub.\n\n" +
+                    error.Message, "GGSystemMonitor Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
+
+        private bool ShowUpdateDialog(ReleaseUpdate update)
+        {
+            using (var bodyFont = new Font("Segoe UI", 9f))
+            using (var headerFont = new Font("Segoe UI", 13f, FontStyle.Bold))
+            using (var versionFont = new Font("Segoe UI", 15f, FontStyle.Bold))
+            using (var dlg = new Form
+            {
+                Text = "GGSystemMonitor Update", ClientSize = new Size(346, 193), ShowInTaskbar = false,
+                FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+                MaximizeBox = false, MinimizeBox = false, BackColor = Color.FromArgb(245, 245, 248),
+                Font = bodyFont, AutoScaleMode = AutoScaleMode.Font, Icon = Icon
+            })
+            {
+                var header = new Label
+                {
+                    Text = "Update available", Dock = DockStyle.Top, Height = 53,
+                    Padding = new Padding(16, 0, 0, 0), TextAlign = ContentAlignment.MiddleLeft,
+                    BackColor = Color.FromArgb(18, 18, 28), ForeColor = Color.White, Font = headerFont
+                };
+                var versions = new TableLayoutPanel
+                {
+                    Location = new Point(16, 65), Size = new Size(314, 68),
+                    ColumnCount = 3, RowCount = 2, BackColor = dlg.BackColor
+                };
+                versions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
+                versions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 12));
+                versions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
+                versions.RowStyles.Add(new RowStyle(SizeType.Percent, 38));
+                versions.RowStyles.Add(new RowStyle(SizeType.Percent, 62));
+                Label VersionLabel(string text, Font font, Color color) => new Label
+                {
+                    Text = text, TextAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Fill,
+                    Font = font, ForeColor = color, Margin = Padding.Empty
+                };
+                var captionColor = Color.FromArgb(73, 73, 91);
+                versions.Controls.Add(VersionLabel("Current version", bodyFont, captionColor), 0, 0);
+                versions.Controls.Add(VersionLabel("New version", bodyFont, captionColor), 2, 0);
+                versions.Controls.Add(VersionLabel(Program.VERSION, versionFont, Color.FromArgb(167, 37, 44)), 0, 1);
+                versions.Controls.Add(VersionLabel("\u2192", versionFont, captionColor), 1, 1);
+                versions.Controls.Add(VersionLabel(update.Version.ToString(), versionFont, Color.FromArgb(20, 111, 66)), 2, 1);
+                var footer = new Panel { Dock = DockStyle.Bottom, Height = 48, BackColor = Color.FromArgb(232, 234, 240) };
+                var install = new Button
+                {
+                    Text = "Update", DialogResult = DialogResult.OK, Size = new Size(94, 30),
+                    Location = new Point(236, 9), FlatStyle = FlatStyle.Flat,
+                    BackColor = Color.FromArgb(0, 100, 185), ForeColor = Color.White
+                };
+                install.FlatAppearance.BorderSize = 0;
+                var close = new Button
+                {
+                    Text = "Close", DialogResult = DialogResult.Cancel,
+                    Size = new Size(84, 30), Location = new Point(144, 9)
+                };
+                footer.Controls.AddRange(new Control[] { install, close });
+                dlg.Controls.AddRange(new Control[] { header, versions, footer });
+                dlg.AcceptButton = install;
+                dlg.CancelButton = close;
+                dlg.ActiveControl = close;
+                return dlg.ShowDialog(this) == DialogResult.OK;
+            }
+        }
+
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {

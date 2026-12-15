@@ -11,7 +11,21 @@ namespace GGSystemMonitor
 
         protected override void WndProc(ref Message message)
         {
-            const int ContextMenuMessage = 0x007B;
+            const int LeftButtonDown = 0x0201, LeftButtonDoubleClick = 0x0203, ContextMenuMessage = 0x007B;
+            if ((message.Msg == LeftButtonDown || message.Msg == LeftButtonDoubleClick) && SelectedIndex >= 0)
+            {
+                int position = unchecked((int)message.LParam.ToInt64());
+                var point = new Point(unchecked((short)position), unchecked((short)(position >> 16)));
+                // Check the selection before the native list box processes the click.
+                // A normal MouseClick handler would also see newly selected rows.
+                if (ClientRectangle.Contains(point) && GetItemRectangle(SelectedIndex).Contains(point))
+                {
+                    Focus();
+                    ClearSelected();
+                    message.Result = IntPtr.Zero;
+                    return;
+                }
+            }
             if (message.Msg == ContextMenuMessage && ContextRequested != null)
             {
                 int position = unchecked((int)message.LParam.ToInt64());

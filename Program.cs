@@ -36,8 +36,7 @@ namespace GGSystemMonitor
         private const int SCREEN_COLS = DEFAULT_SCREEN_COLS;
         private const int OLED_UPDATE_INTERVAL_MS = 250;
         private const string EVENT_NAME = "SYS_MONITOR";
-        internal const string VERSION = "3.3.0";
-        private const string GITHUB_REPO = "DaveTheTopDev/GGSystemMonitor";
+        internal const string VERSION = "3.4.0";
         private static HttpClient http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
         private static readonly HttpClient GgHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
         private static readonly string MonitorStatusFilePath =
@@ -414,6 +413,7 @@ namespace GGSystemMonitor
             };
             public int RotationIntervalMs { get; set; } = 3000;
             public bool RotateLinesTogether { get; set; } = true;
+            public bool ForceSyncLineCycles { get; set; } = true;
             public string ActiveDisplayPresetId { get; set; } = DisplayPreset.DefaultId;
             public List<DisplayPreset> DisplayPresets { get; set; } = new List<DisplayPreset>();
             public string OledFont        { get; set; } = "";
@@ -2293,31 +2293,11 @@ namespace GGSystemMonitor
             return position + (nowUtc - sampleUtc);
         }
 
-        private static void CheckForUpdates()
+        internal static async Task<ReleaseUpdate> CheckForUpdates()
         {
-            try
-            {
-                using (var client = new HttpClient())
-                {
-                    client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "GGSystemMonitor/" + VERSION);
-                    string json = client.GetStringAsync(
-                        "https://api.github.com/repos/" + GITHUB_REPO + "/releases/latest").Result;
-
-                    using (var doc = JsonDocument.Parse(json))
-                    {
-                        string tagName = doc.RootElement.GetProperty("tag_name").GetString() ?? "";
-                        string latestStr = tagName.TrimStart('v', 'V');
-
-                        if (!Version.TryParse(latestStr, out Version latest) ||
-                            !Version.TryParse(VERSION, out Version current) ||
-                            latest <= current)
-                            return;
-
-                        AvailableVersion = latestStr;
-                    }
-                }
-            }
-            catch { /* Network unavailable or API changed - Update check skipped */ }
+            var update = await ReleaseUpdate.CheckAsync().ConfigureAwait(false);
+            AvailableVersion = update?.Version.ToString();
+            return update;
         }
         private static void StartCapsLockWatcher()
         {

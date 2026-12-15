@@ -237,7 +237,8 @@ internal static partial class Regression
         {
             var factory = SettingsManager.LoadFrom(path);
             Check(factory.SettingsVersion == 3 && factory.ActiveDisplayPresetId == DisplayPreset.DefaultId &&
-                factory.DisplayPresets.Count == 0 && factory.RotateLinesTogether, "fresh settings open on factory preset with synchronized rotation on");
+                factory.DisplayPresets.Count == 0 && factory.RotateLinesTogether && factory.ForceSyncLineCycles,
+                "fresh settings enable both synchronization options");
             CheckFactoryProfile(factory);
             var written = JObject.Parse(File.ReadAllText(path));
             Check((double?)written["TopLineItems"][1]["VisibilityThreshold"] == 70 &&
@@ -338,9 +339,17 @@ internal static partial class Regression
         var ggPath = (TextBox)formType.GetField("_ggPathBox", fields).GetValue(form);
         var rotation = (NumericUpDown)formType.GetField("_rotationNud", fields).GetValue(form);
         var pair = (CheckBox)formType.GetField("_rotateTogether", fields).GetValue(form);
+        var forceCycles = (CheckBox)form.Controls.Find("ForceSyncLineCycles", true).Single();
         Check(pair.Parent == rotation.Parent && pair.Top > rotation.Bottom &&
             pair.Parent.Controls.Find("RotationInfo", false).Single().AccessibleDescription.Contains("longer"),
             "rotation toggle and info icon are below the rotation interval");
+        var cycleInfo = pair.Parent.Controls.Find("ForceSyncCyclesInfo", false).Single();
+        var rotationInfo = pair.Parent.Controls.Find("RotationInfo", false).Single();
+        Check(forceCycles.Parent == pair.Parent && forceCycles.Top > pair.Bottom && forceCycles.Checked && forceCycles.Enabled &&
+            cycleInfo.Left > forceCycles.Right && cycleInfo.Bottom <= pair.Parent.ClientSize.Height &&
+            cycleInfo.AccessibleDescription.Contains("last widget"), "force-sync option defaults on below the existing toggle and explains the hold");
+        Check(forceCycles.Left == pair.Left && cycleInfo.Left == rotationInfo.Left &&
+            rotationInfo.Left > pair.Right, "rotation checkboxes and their info icons share aligned columns");
         var savedSelection = (DisplayPreset)presets.SelectedItem;
         string savedPath = SettingsManager.LoadFrom(path).GGEngineCorePropsPath;
         ggPath.Text += ".test";
@@ -352,12 +361,15 @@ internal static partial class Regression
         top.Items.Clear();
         top.Items.Add(new LineItem { Type = "Text", Label = "evening sample" });
         rotation.Value = 9400;
+        forceCycles.Checked = false;
         pair.Checked = false;
+        Check(!forceCycles.Enabled && !forceCycles.Checked, "force sync is disabled when rotation is independent");
         changeName.Invoke(form, new object[] { "(default)" });
         Check(evening.Name == "Evening", "factory preset name cannot be reused");
         changeName.Invoke(form, new object[] { "Night desk" });
         changeSelection.Invoke(form, new object[] { savedSelection.Id });
-        Check(((LineItem)top.Items[0]).Type == "CpuTemperature" && rotation.Value != 9400 && pair.Checked && ggPath.Text == expectedPath,
+        Check(((LineItem)top.Items[0]).Type == "CpuTemperature" && rotation.Value != 9400 && pair.Checked &&
+            forceCycles.Checked && forceCycles.Enabled && ggPath.Text == expectedPath,
             "switching presets keeps unsaved General edits in the form");
         Check(SettingsManager.LoadFrom(path).ActiveDisplayPresetId == savedSelection.Id &&
             SettingsManager.LoadFrom(path).GGEngineCorePropsPath == savedPath,
@@ -376,7 +388,8 @@ internal static partial class Regression
             ((DisplayPreset)presets.SelectedItem).Name == "Night desk", "renamed preset keeps its edits when switching away and back");
         var applied = SettingsManager.LoadFrom(path);
         Check(applied.ActiveDisplayPresetId == evening.Id && applied.TopLineItems[0].Label == "evening sample" &&
-            applied.RotationIntervalMs == 9400 && !applied.RotateLinesTogether && applied.GGEngineCorePropsPath == savedPath,
+            applied.RotationIntervalMs == 9400 && !applied.RotateLinesTogether && !applied.ForceSyncLineCycles &&
+            !forceCycles.Checked && !forceCycles.Enabled && applied.GGEngineCorePropsPath == savedPath,
             "monitor loads the newly selected preset without clicking Save");
         using (var reopened = (Form)Activator.CreateInstance(formType, true))
         {
@@ -432,6 +445,37 @@ internal static partial class Regression
         Check(presets.Items.Count == customCount + 1 && savedFork.ActiveDisplayPresetId == fork.Id &&
             savedFork.RotationIntervalMs == 8400 && savedFork.TopLineItems[0].Label == first.Label &&
             DisplayLayout.Factory().TopLineItems[0].Label == "CPU: {temp:F1}°C", "Save applies the fork without changing the factory preset");
+        var bottom = (ListBox)form.Controls.Find("BottomWidgetList", true).Single();
+        Check(((DisplayPreset)presets.Items[0]).Id == DisplayPreset.DefaultId &&
+            ((DisplayPreset)presets.Items[1]).Name == "Simple", "Simple sits directly below the default preset");
+        changeSelection.Invoke(form, new object[] { DisplayPreset.SimpleId });
+        var simple = SettingsManager.LoadFrom(path);
+        Check(simple.ActiveDisplayPresetId == DisplayPreset.SimpleId && top.Items.Count == 1 && bottom.Items.Count == 1 &&
+            simple.TopLineItems.Single().Type == "CpuTemperature" && simple.BottomLineItems.Single().Type == "GpuTemperature" &&
+            !simple.BottomLineItems.Single().GpuPasteMonitoring && !rename.Enabled && !delete.Enabled && clone.Enabled,
+            "Simple is read-only and renders CPU temperature above GPU temperature only");
+        rotation.Value = 4800;
+        var simpleFork = (DisplayPreset)presets.SelectedItem;
+        Check(!DisplayPreset.IsBuiltIn(simpleFork.Id) && rotation.Value == 4800 && saveButton.Enabled &&
+            SettingsManager.LoadFrom(path).ActiveDisplayPresetId == DisplayPreset.SimpleId, "editing Simple selects an unsaved custom copy");
+        var oldDocument = JObject.Parse(File.ReadAllText(path));
+        oldDocument["OutputProfile"] = "gamedac";
+        oldDocument["ShowCapsLockIndicator"] = false;
+        oldDocument["OledFont"] = "Courier New";
+        File.WriteAllText(path, oldDocument.ToString());
+        formType.GetMethod("ResetNonDisplaySettings", fields).Invoke(form, null);
+        var reset = JObject.Parse(File.ReadAllText(path));
+        foreach (string field in new[] { "ActiveDisplayPresetId", "DisplayPresets", "TopLineItems", "BottomLineItems", "RotationIntervalMs", "RotateLinesTogether", "ForceSyncLineCycles" })
+            Check(JToken.DeepEquals(reset[field], oldDocument[field]), "General reset leaves " + field + " intact");
+        Check((string)reset["OutputProfile"] == "keyboard" && (bool)reset["ShowCapsLockIndicator"] &&
+            (string)reset["OledFont"] == "" && (string)reset["GGEngineCorePropsPath"] == new AppSettings().GGEngineCorePropsPath,
+            "reset restores Diagnostics and General defaults");
+        Check(((DisplayPreset)presets.SelectedItem).Id == simpleFork.Id && rotation.Value == 4800 && saveButton.Enabled,
+            "reset keeps the selected draft and pending Display edits");
+        save.Invoke(form, null);
+        var savedSimpleFork = SettingsManager.LoadFrom(path);
+        Check(savedSimpleFork.ActiveDisplayPresetId == simpleFork.Id && savedSimpleFork.RotationIntervalMs == 4800 &&
+            DisplayLayout.Simple().RotationIntervalMs == 3000, "saving Simple's copy leaves the built-in unchanged");
         if (capture)
         {
             var bar = form.Controls.Find("DisplayPresetBar", true).Single();
@@ -439,6 +483,11 @@ internal static partial class Regression
             {
                 bar.DrawToBitmap(bitmap, bar.ClientRectangle);
                 bitmap.Save(Path.Combine(AppContext.BaseDirectory, "settings-preset-bar.png"));
+            }
+            using (var bitmap = new Bitmap(pair.Parent.Width, pair.Parent.Height))
+            {
+                pair.Parent.DrawToBitmap(bitmap, pair.Parent.ClientRectangle);
+                bitmap.Save(Path.Combine(AppContext.BaseDirectory, "settings-rotation-options.png"));
             }
         }
     }
@@ -500,6 +549,29 @@ internal static partial class Regression
         top.Items.AddRange(new[] { first, copied, third });
         bottom.Items.Clear();
         bottom.Items.AddRange(new[] { new LineItem { Type = "Time" }, new LineItem { Type = "Date" } });
+        var topEditor = form.Controls.Find("TopSelectedWidget", true).Single();
+        var bottomEditor = form.Controls.Find("BottomSelectedWidget", true).Single();
+        void LeftClick(ListBox list, int index)
+        {
+            var row = list.GetItemRectangle(index);
+            var position = new IntPtr(12 | ((row.Top + row.Height / 2) << 16));
+            SendWidgetMenuMessage(list.Handle, 0x0201, new IntPtr(1), position);
+            SendWidgetMenuMessage(list.Handle, 0x0202, IntPtr.Zero, position);
+            Application.DoEvents();
+        }
+        LeftClick(top, 0);
+        Check(top.SelectedItem == first && topEditor.Visible, "first left click selects a widget and opens its settings");
+        LeftClick(bottom, 0);
+        LeftClick(top, 0);
+        Check(top.SelectedIndex == -1 && !topEditor.Visible && bottom.SelectedIndex == 0 && bottomEditor.Visible,
+            "clicking the highlighted top widget closes only its own settings");
+        LeftClick(bottom, 0);
+        Check(bottom.SelectedIndex == -1 && !bottomEditor.Visible && !topEditor.Visible,
+            "deselecting the last highlighted widget leaves neither settings panel open");
+        LeftClick(top, 0);
+        LeftClick(top, 1);
+        Check(top.SelectedItem == copied && topEditor.Visible, "clicking a different row changes selection rather than clearing it");
+        LeftClick(top, 1);
         var topMenu = top.ContextMenuStrip;
         var bottomMenu = bottom.ContextMenuStrip;
         Action<ListBox, int?> open = (list, index) =>
@@ -759,8 +831,8 @@ internal static partial class Regression
         bool media = true, otherMedia = true;
         int cpuRank = 0, upperMediaRank = 0;
         bool showCpu = true, showGpu = true;
-        WidgetRule Rule(LineItem i) => i == a ? new WidgetRule(media, upperMediaRank, !media)
-            : i == b ? new WidgetRule(otherMedia, skipPair: !otherMedia)
+        WidgetRule Rule(LineItem i) => i == a ? new WidgetRule(media, upperMediaRank)
+            : i == b ? new WidgetRule(otherMedia)
             : i == cpu ? new WidgetRule(showCpu, cpuRank) : new WidgetRule(showGpu);
         void At(long ms, LineItem first, LineItem second, string description)
         {
@@ -788,42 +860,50 @@ internal static partial class Regression
         At(10000, a, b, "paired mode uses the longer duration");
         At(12000, cpu, gpu, "paired transition interrupts both old scroll windows");
         otherMedia = false;
-        At(18000, cpu, gpu, "unavailable paired media skips entire row");
+        At(17999, cpu, gpu, "unavailable media does not interrupt the active pair");
+        At(18000, a, gpu, "skipping bottom media does not also skip eligible top media");
         showCpu = false;
-        At(18100, null, gpu, "numeric visibility skips only one side of a pair");
+        At(18100, a, gpu, "a visibility change waits for the shared deadline");
+        At(28000, a, gpu, "one remaining eligible widget on each line stays visible");
         showGpu = false;
-        At(18200, null, null, "all hidden clears both lines");
-        showGpu = showCpu = otherMedia = true;
+        At(28100, a, gpu, "a line with no eligible successor holds its last selection until the boundary");
+        At(38000, a, null, "a line with no eligible widgets may still be blank");
+        media = false;
+        At(48000, null, null, "all hidden clears both lines at the shared boundary");
+        showGpu = showCpu = otherMedia = media = true;
         config.BottomLineItems.Remove(gpu);
         clock = new DisplayRotation();
         At(0, a, b, "unequal lists still pair first row");
         At(12000, cpu, b, "a sole bottom widget stays visible across unmatched paired rows");
 
         config.BottomLineItems.Add(gpu);
+        config.ForceSyncLineCycles = false;
         clock = new DisplayRotation();
         upperMediaRank = 6;
         At(0, a, b, "media priority can take over its line");
-        At(8000, a, b, "sole priority reaches the tail before its deadline");
-        Check(clock.Top.Elapsed(8000) == 8000, "priority scroll uses widget duration");
-        At(10000, a, b, "sole priority stays on its line when scrolling restarts");
-        Check(clock.Top.Elapsed(10000) == 0, "sole priority loops at its deadline");
-        At(13000, a, gpu, "paired peer rotates under sole priority");
-        Check(clock.Top.Elapsed(13000) == 3000, "sole priority continues scrolling after the peer changes");
+        At(10000, a, b, "sole priority does not rotate before its slower peer");
+        Check(clock.Top.Duration == 12000 && clock.Bottom.Duration == 12000, "paired priority uses the longer displayed widget's duration");
+        At(13000, a, gpu, "paired peer rotates under sole priority at the next shared boundary");
+        Check(clock.Top.Started == 12000 && clock.Top.Elapsed(13000) == 1000 &&
+            clock.Bottom.Started == 12000 && clock.Bottom.Duration == 10000, "both scroll windows restart on the same deadline even if the frame arrives late");
         clock.Update(config, 13100, Rule, "new song");
-        Check(clock.Top.Started == 13100, "new priority song restarts text without restarting pair");
+        Check(clock.Top.Started == 12000 && clock.Bottom.Started == 12000, "new priority song does not split the synchronized scroll clocks");
         cpuRank = 7;
-        At(14000, cpu, gpu, "higher rank preempts lower rank");
+        At(14000, a, gpu, "higher rank waits for the shared deadline");
+        At(21999, a, gpu, "higher rank does not interrupt a running pair");
+        At(22000, cpu, b, "higher rank takes over as the peer advances");
         upperMediaRank = 7;
-        At(14100, cpu, gpu, "joining tied contender preserves unchanged winner");
-        At(20000, a, b, "equal priority rotates only tied widgets");
+        At(22100, cpu, b, "a new tied contender waits for the deadline");
+        At(34000, a, gpu, "equal priority rotates only tied widgets at the shared deadline");
         upperMediaRank = cpuRank = 0;
-        At(24500, a, b, "priority release rejoins current paired view");
+        At(34100, a, gpu, "priority release waits for the shared deadline");
+        At(44000, a, b, "both lines return to the paired rotation at the deadline");
         config.RotateLinesTogether = false;
         upperMediaRank = 5;
-        At(25000, a, b, "independent lines support priority");
-        At(37200, a, gpu, "independent peer still rotates");
+        At(45000, a, b, "independent lines support priority");
+        At(57200, a, gpu, "independent peer still rotates");
         upperMediaRank = 0;
-        At(37300, cpu, gpu, "independent line resumes normal timeline");
+        At(57300, cpu, gpu, "independent line resumes normal timeline immediately");
 
         var rule = new LineItem { Type = "RamUsage", VisibilityThreshold = 80, PriorityMode = (int)WidgetPriority.Threshold, PriorityRank = 6, UseRamMb = true };
         Check(!EvaluateWidgetRule(rule, new WidgetReading(79.9), false, false).Visible, "RAM percentage below threshold is hidden even in MB mode");
@@ -854,16 +934,19 @@ internal static partial class Regression
         Check(EvaluateWidgetRule(a, default, true, true).Priority == 1, "playing media activates priority");
         a.PriorityMode = (int)WidgetPriority.MediaPresent;
         var paused = EvaluateWidgetRule(a, default, true, false);
-        Check(!paused.Visible && paused.Priority == 1 && paused.SkipPair, "paused media skips normal rotation but honors explicit Media-present priority");
+        Check(!paused.Visible && paused.Priority == 1, "paused media skips normal rotation but honors explicit Media-present priority");
         a.SkipIfNotPlaying = false;
         Check(EvaluateWidgetRule(a, default, true, false).Visible &&
             EvaluateWidgetRule(a, default, false, false).Visible, "Always includes paused and missing media in normal rotation");
         a.SkipIfNotPlaying = true;
-        Check(EvaluateWidgetRule(a, default, false, true).SkipPair, "filtered or missing media is skipped");
+        Check(!EvaluateWidgetRule(a, default, false, true).Visible, "filtered or missing media is skipped");
 
         var old = System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"TopLineItems\":[\"CpuTemperature\"]}");
-        Check(old.RotateLinesTogether && old.TopLineItems[0].FontFamily == "" && old.TopLineItems[0].FontSizeStep == 0 &&
+        Check(old.RotateLinesTogether && old.ForceSyncLineCycles && old.TopLineItems[0].FontFamily == "" && old.TopLineItems[0].FontSizeStep == 0 &&
              old.TopLineItems[0].PriorityMode == 0 && old.TopLineItems[0].VisibilityThreshold == null, "unset rotation and font settings inherit the new defaults");
+        Check(!System.Text.Json.JsonSerializer.Deserialize<DisplayLayout>("{\"ForceSyncLineCycles\":false}").ForceSyncLineCycles &&
+            System.Text.Json.JsonSerializer.Deserialize<DisplayLayout>("{}").ForceSyncLineCycles,
+            "existing presets default to forced wraps and explicit opt-outs survive loading");
         Check(!System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"RotateLinesTogether\":false}").RotateLinesTogether,
             "an explicit existing independent-rotation choice is preserved");
         using (var courier = new Font("Courier New", 14, GraphicsUnit.Pixel))
@@ -886,7 +969,133 @@ internal static partial class Regression
         }
     }
 
-    private static void CheckIndependentPriorityPeer()
+    private static void CheckDefaultPresetPairedRows()
+    {
+        var config = new AppSettings();
+        var cpuTemp = config.TopLineItems[0];
+        var cpuUse = config.TopLineItems[1];
+        var ram = config.TopLineItems[2];
+        var gpuTemp = config.BottomLineItems[0];
+        var gpuUse = config.BottomLineItems[1];
+        double cpuLoad = 40, ramLoad = 69.9, gpuLoad = 74.9;
+        double cpuDegrees = 60, gpuDegrees = 65;
+        WidgetRule Rule(LineItem item)
+        {
+            var value = item == cpuTemp ? new WidgetReading(cpuDegrees, 85, 95)
+                : item == gpuTemp ? new WidgetReading(gpuDegrees, 77, 86)
+                : new WidgetReading(item == cpuUse ? cpuLoad : item == ram ? ramLoad : gpuLoad);
+            return EvaluateWidgetRule(item, value, false, false);
+        }
+
+        var clock = new DisplayRotation();
+        void At(long now, LineItem top, LineItem bottom, string description)
+        {
+            clock.Update(config, now, Rule);
+            Check(clock.Top.Item == top && clock.Bottom.Item == bottom &&
+                clock.Top.Started == clock.Bottom.Started && clock.Top.Duration == 3000 && clock.Bottom.Duration == 3000,
+                description);
+        }
+
+        At(0, cpuTemp, gpuTemp, "factory starts with both temperature widgets");
+        ramLoad = 80;
+        At(1100, cpuTemp, gpuTemp, "RAM crossing its threshold queues the eligible widget");
+        gpuLoad = 100;
+        At(2999, cpuTemp, gpuTemp, "no usage widget appears before the first shared interval");
+        At(3000, ram, gpuUse, "RAM and GPU usage enter together when CPU usage is below threshold");
+        CheckHighLoadFrame(clock);
+        gpuLoad = 74;
+        At(3500, ram, gpuUse, "GPU usage dropping below its visibility threshold does not change the active RAM/GPU pair");
+        Check(clock.Top.Started == 3000, "changing visibility does not restart the paired timer");
+        At(6000, cpuTemp, gpuTemp, "both temperatures return after two slots, not three");
+        gpuLoad = 100;
+        At(9000, ram, gpuUse, "the next cycle pairs RAM with GPU usage again");
+        cpuDegrees = 86;
+        At(9900, ram, gpuUse, "CPU priority does not interrupt the active RAM/GPU pair");
+        gpuDegrees = 77;
+        At(11500, ram, gpuUse, "GPU priority triggered later still waits for that same boundary");
+        At(12000, cpuTemp, gpuTemp, "both staggered temperature priorities take effect at the shared boundary");
+        cpuDegrees = 70;
+        At(12100, cpuTemp, gpuTemp, "releasing CPU priority does not end the active slot early");
+        At(15000, cpuTemp, gpuTemp, "top resumes its normal cycle while GPU stays pinned");
+        At(18000, ram, gpuTemp, "RAM enters at the next shared boundary while GPU stays pinned");
+        gpuDegrees = 70;
+        At(18100, ram, gpuTemp, "GPU priority release waits until the next shared boundary");
+        At(21000, cpuTemp, gpuTemp, "both normal lists restart together when CPU and GPU priorities clear");
+
+        cpuLoad = 100;
+        foreach (bool force in new[] { false, true })
+        {
+            config.ForceSyncLineCycles = force;
+            clock = new DisplayRotation();
+            At(0, cpuTemp, gpuTemp, "three-by-two cycle starts on temperatures, force=" + force);
+            At(3000, cpuUse, gpuUse, "both usage widgets enter at 3000 ms, force=" + force);
+            At(5999, cpuUse, gpuUse, "unequal lists still hold the active pair to the same deadline, force=" + force);
+            At(6000, ram, force ? gpuUse : gpuTemp,
+                force ? "force sync holds GPU usage until RAM finishes" : "without force sync, the bottom line wraps to GPU temp beside RAM");
+            At(9000, cpuTemp, force ? gpuTemp : gpuUse,
+                force ? "force sync restarts both cycles on temperatures together" : "without force sync, top wraps while bottom continues on the same beat");
+        }
+
+        // Exercise every combination of CPU, RAM, and GPU visibility, including
+        // full GPU/CPU load and the values immediately below or at each threshold.
+        foreach (var cpu in new[] { 69.9, 70.0, 100.0 })
+        foreach (var memory in new[] { 69.9, 70.0, 100.0 })
+        foreach (var gpu in new[] { 74.9, 75.0, 100.0 })
+        {
+            cpuLoad = cpu; ramLoad = memory; gpuLoad = gpu;
+            clock = new DisplayRotation();
+            for (long ms = 0; ms <= 20000; ms += 250)
+            {
+                clock.Update(config, ms, Rule);
+                if (clock.Top.Item == null || clock.Bottom.Item == null ||
+                    clock.Top.Started != clock.Bottom.Started || !Rule(clock.Top.Item).Visible || !Rule(clock.Bottom.Item).Visible)
+                    throw new Exception($"Factory rotation gap or invalid selection at {ms}ms (CPU {cpu}%, RAM {memory}%, GPU {gpu}%).");
+            }
+        }
+        Check(true, "factory keeps two synchronized, eligible widgets across all load combinations");
+
+        var inactiveMedia = new LineItem { Type = "NowPlaying" };
+        var companion = new LineItem { Type = "Time" };
+        var other = new LineItem { Type = "Date" };
+        var configWithSkippedMedia = new AppSettings
+        {
+            TopLineItems = new List<LineItem> { inactiveMedia, companion },
+            BottomLineItems = new List<LineItem> { other, inactiveMedia }
+        };
+        clock = new DisplayRotation();
+        clock.Update(configWithSkippedMedia, 0, item => EvaluateWidgetRule(item, default, false, false));
+        Check(clock.Top.Item == companion && clock.Bottom.Item == other,
+            "ineligible media rows on opposite lines do not create gaps");
+
+        void CheckHighLoadFrame(DisplayRotation rotation)
+        {
+            var readings = (Dictionary<LineItem, WidgetReading>)P.GetField("WidgetReadings", Flags).GetValue(null);
+            var used = P.GetField("cachedRamUsed", Flags);
+            var total = P.GetField("cachedRamTotal", Flags);
+            var previousUsed = used.GetValue(null);
+            var previousTotal = total.GetValue(null);
+            try
+            {
+                used.SetValue(null, 12.8);
+                total.SetValue(null, 16.0);
+                readings[gpuUse] = new WidgetReading(100);
+                var line1 = (string)Call("BuildWidgetLine", rotation.Top, rotation.Top.Started, null, false, null, null);
+                var line2 = (string)Call("BuildWidgetLine", rotation.Bottom, rotation.Bottom.Started, null, false, null, null);
+                var frame = JObject.Parse((string)Call("BuildTextEventJson", line1, line2))["data"]["frame"];
+                Check(((string)frame["text_line_1"]).StartsWith("RAM: ", StringComparison.Ordinal) &&
+                    (string)frame["text_line_2"] == "GPU USE: 100%",
+                    "full GameSense text frame contains both RAM usage and 100 percent GPU usage");
+            }
+            finally
+            {
+                used.SetValue(null, previousUsed);
+                total.SetValue(null, previousTotal);
+                readings.Remove(gpuUse);
+            }
+        }
+    }
+
+    private static void CheckSynchronizedPriorityPeer()
     {
         var media = new LineItem { Type = "NowPlaying", DurationMs = 5000, PriorityMode = (int)WidgetPriority.MediaPlaying };
         var otherTop = new LineItem { Type = "RamUsage", DurationMs = 5000 };
@@ -913,8 +1122,12 @@ internal static partial class Regression
         rotation = new DisplayRotation();
         rotation.Update(config, 0, Rule, "track");
         rotation.Update(config, 2800, Rule, "track");
-        Check(rotation.Top.Item == media && rotation.Bottom.Item == time,
-            "the peer follows its own rotation duration while media has priority");
+        Check(rotation.Top.Item == media && rotation.Bottom.Item == gpu && rotation.Bottom.Started == 0,
+            "the shorter peer cannot free-run during a synchronized media takeover");
+        rotation.Update(config, 5100, Rule, "track");
+        Check(rotation.Top.Item == media && rotation.Bottom.Item == time &&
+            rotation.Top.Started == 5000 && rotation.Bottom.Started == 5000,
+            "the peer still rotates beneath a media takeover on the shared deadline");
 
         media = new LineItem { Type = "NowPlaying", DurationMs = 5000, PriorityMode = (int)WidgetPriority.MediaPlaying };
         config = new AppSettings
@@ -927,6 +1140,44 @@ internal static partial class Regression
         rotation.Update(config, 0, Rule, "track");
         rotation.Update(config, 5500, Rule, "track");
         Check(rotation.Top.Item == gpu && rotation.Bottom.Item == media, "priority on the bottom likewise cannot blank a single top widget");
+    }
+
+    private static void CheckPriorityPulses()
+    {
+        var first = new LineItem { Type = "Text", Label = "First" };
+        var second = new LineItem { Type = "Text", Label = "Second" };
+        var third = new LineItem { Type = "Text", Label = "Third" };
+        var peers = new List<LineItem> { first.Copy(), second.Copy(), third.Copy() };
+        var config = new AppSettings { TopLineItems = new List<LineItem> { first, second, third }, BottomLineItems = peers };
+        var rotation = new DisplayRotation();
+        LineItem priority = null;
+        WidgetRule Rule(LineItem item) => new WidgetRule(true, item == priority ? 1 : 0);
+
+        rotation.Update(config, 0, Rule);
+        priority = third;
+        rotation.Update(config, 1900, Rule);
+        Check(rotation.Top.Item == first && rotation.Bottom.Item == peers[0], "a brief priority pulse cannot interrupt a synchronized slot");
+        priority = null;
+        rotation.Update(config, 3000, Rule);
+        Check(rotation.Top.Item == second && rotation.Bottom.Item == peers[1], "a pulse that ends before the boundary is not replayed");
+        priority = first;
+        rotation.Update(config, 4850, Rule);
+        rotation.Update(config, 6150, Rule);
+        Check(rotation.Top.Item == first && rotation.Bottom.Item == peers[2] &&
+            rotation.Top.Started == 6000 && rotation.Bottom.Started == 6000,
+            "a sustained priority starts at the next exact shared deadline");
+        rotation.Update(config, 5_000_000, Rule);
+        Check(rotation.Top.Item == first && rotation.Bottom.Item != null && rotation.Top.Started == rotation.Bottom.Started,
+            "a long pause resumes on one clock without dropping the priority or blanking its peer");
+
+        config.RotateLinesTogether = false;
+        priority = null;
+        rotation.Update(config, 5_001_000, Rule);
+        priority = third;
+        rotation.Update(config, 5_002_200, Rule);
+        Check(rotation.Top.Item == third && rotation.Top.Started == 5_002_200 &&
+            rotation.Bottom.Item == peers[0] && rotation.Bottom.Started == 5_001_000,
+            "independent mode still switches priority immediately without advancing the peer");
     }
 
     private static void CheckStableMixedFontBinding()

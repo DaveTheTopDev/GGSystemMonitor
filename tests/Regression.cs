@@ -14,6 +14,103 @@ using Newtonsoft.Json.Linq;
 internal static partial class Regression
 {
     static Type P = typeof(Computer).Assembly == null ? null : Assembly.Load("GGSystemMonitor").GetType("GGSystemMonitor.Program");
+    static void CheckReleaseUpdater(bool live, bool capture)
+    {
+        const string url = "https://github.com/DaveTheTopDev/GGSystemMonitor/releases/download/3.3.0/GGSystemMonitorRelease-V3.3.0.zip";
+        var asset = new JObject
+        {
+            ["name"] = "GGSystemMonitorRelease-V3.3.0.zip", ["state"] = "uploaded",
+            ["browser_download_url"] = url, ["digest"] = "sha256:" + new string('a', 64), ["size"] = 126937456
+        };
+        var release = new JObject { ["tag_name"] = "3.3.0", ["draft"] = false, ["prerelease"] = false, ["assets"] = new JArray(asset) };
+        GGSystemMonitor.ReleaseUpdate Parse(string current, string runtime = "win-x64") =>
+            GGSystemMonitor.ReleaseUpdate.Parse(release.ToString(), new Version(current), runtime);
+        var update = Parse("3.2.0");
+        Check(update != null && update.Version == new Version("3.3.0") && update.Tag == "3.3.0" && update.DownloadUrl == url, "updater detects a newer verified stable release");
+        string arguments = update.BuildWorkerArguments(@"C:\A folder\Dave's install", 1234, "S-1-5-21-1234");
+        string worker = Encoding.Unicode.GetString(Convert.FromBase64String(arguments.Split(' ').Last()));
+        Check(arguments.Length <= GGSystemMonitor.ReleaseUpdate.MaxWorkerArgumentLength &&
+            worker.Contains("-TargetDir 'C:\\A folder\\Dave''s install'") &&
+            worker.Contains("-ParentPid 1234") && worker.Contains("-ExpectedUserSid 'S-1-5-21-1234'") && worker.Contains("-Tag '3.3.0'"),
+            "embedded updater launch fits Windows limits and quotes paths safely");
+        Check(update.BuildWorkerArguments(@"C:\" + new string('x', 255), int.MaxValue, "S-1-5-21-1111111111-2222222222-3333333333-1001").Length <=
+            GGSystemMonitor.ReleaseUpdate.MaxWorkerArgumentLength,
+            "updater launch also fits with a long install path");
+        Check(Parse("3.3.0") == null && Parse("3.4.0") == null, "updater never offers the same or an older version");
+        Check(Parse("3.2.0", "win-x86") == null, "legacy x64 package is not offered to x86");
+        release["prerelease"] = true;
+        Check(Parse("3.2.0") == null, "updater rejects prereleases");
+        release["prerelease"] = false;
+        asset["digest"] = "sha256:invalid";
+        Check(Parse("3.2.0") == null, "updater rejects assets without a valid digest");
+        asset["digest"] = "sha256:" + new string('a', 64);
+        asset["browser_download_url"] = "https://example.com/download.zip";
+        Check(Parse("3.2.0") == null, "updater rejects assets outside the project's GitHub releases");
+        var x86 = (JObject)asset.DeepClone();
+        x86["name"] = "GGSystemMonitor-3.3.0-win-x86.zip";
+        x86["browser_download_url"] = "https://github.com/DaveTheTopDev/GGSystemMonitor/releases/download/3.3.0/GGSystemMonitor-3.3.0-win-x86.zip";
+        ((JArray)release["assets"]).Add(x86);
+        Check(Parse("3.2.0", "win-x86")?.DownloadUrl.EndsWith("-win-x86.zip") == true, "updater selects a compatible architecture-specific archive");
+        if (live)
+        {
+            var fromOlderVersion = GGSystemMonitor.ReleaseUpdate.CheckAsync(new Version("3.2.0")).GetAwaiter().GetResult();
+            Check(fromOlderVersion != null && fromOlderVersion.Version >= new Version("3.3.0"),
+                "updater discovers the published release from an older version");
+            var published = GGSystemMonitor.ReleaseUpdate.CheckAsync().GetAwaiter().GetResult();
+            var installed = new Version(GGSystemMonitor.Program.VERSION);
+            Check(fromOlderVersion.Version > installed ? published?.Version == fromOlderVersion.Version : published == null,
+                "release build offers a published update only when it is newer");
+        }
+        if (capture)
+        {
+            var probe = "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " +
+                Convert.ToBase64String(Encoding.Unicode.GetBytes(worker + " -FunctionsOnly; exit 0"));
+            using (var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
+                Arguments = probe, UseShellExecute = true, WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden
+            }))
+                Check(process.WaitForExit(10000) && process.ExitCode == 0, "Windows PowerShell starts and decodes the embedded updater");
+            using (var owner = new GGSystemMonitor.SettingsForm())
+            using (var timer = new Timer { Interval = 100 })
+            {
+                var show = owner.GetType().GetMethod("ShowUpdateDialog", BindingFlags.Instance | BindingFlags.NonPublic);
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    bool owned = false;
+                    bool versionComparison = false;
+                    EventHandler click = (s, e) =>
+                    {
+                        var dialog = Application.OpenForms.Cast<Form>().FirstOrDefault(f => f.Text == "GGSystemMonitor Update");
+                        if (dialog == null) return;
+                        timer.Stop();
+                        owned = dialog.Owner == owner && !dialog.ShowInTaskbar;
+                        var table = dialog.Controls.OfType<TableLayoutPanel>().Single();
+                        var current = table.GetControlFromPosition(0, 1);
+                        var arrow = table.GetControlFromPosition(1, 1);
+                        var next = table.GetControlFromPosition(2, 1);
+                        versionComparison = table.GetControlFromPosition(0, 0).Text == "Current version" &&
+                            table.GetControlFromPosition(2, 0).Text == "New version" &&
+                            current.Text == GGSystemMonitor.Program.VERSION && current.ForeColor.R > current.ForeColor.G &&
+                            arrow.Text == "\u2192" && next.Text == update.Version.ToString() && next.ForeColor.G > next.ForeColor.R;
+                        if (attempt == 0)
+                            using (var image = new System.Drawing.Bitmap(dialog.Width, dialog.Height))
+                            {
+                                dialog.DrawToBitmap(image, new System.Drawing.Rectangle(System.Drawing.Point.Empty, image.Size));
+                                image.Save(Path.Combine(AppContext.BaseDirectory, "update-available.png"));
+                            }
+                        ((Button)(attempt == 0 ? dialog.CancelButton : dialog.AcceptButton)).PerformClick();
+                    };
+                    timer.Tick += click;
+                    timer.Start();
+                    bool accepted = (bool)show.Invoke(owner, new object[] { update });
+                    timer.Tick -= click;
+                    Check(owned && accepted == (attempt == 1), "owned updater prompt " + (attempt == 0 ? "closes without updating" : "returns consent on Update"));
+                    if (attempt == 0) Check(versionComparison, "update notice compares the red current version to the green new version");
+                }
+            }
+        }
+    }
     static BindingFlags Flags = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
     static int count;
     static object Call(string name, params object[] args) => P.GetMethod(name, Flags).Invoke(null, args);
@@ -57,6 +154,7 @@ internal static partial class Regression
     {
         try
         {
+            CheckReleaseUpdater(args.Contains("--live-update-check"), args.Contains("--ui-captures"));
             foreach (double? value in new double?[] { null, 0, -1, double.NaN, double.PositiveInfinity, 250 })
                 Check(!(bool)Call("IsValidTemperature", value), "reject invalid temperature " + value);
             Check((bool)Call("IsValidTemperature", (double?)42.5), "accept valid temperature");
@@ -83,9 +181,11 @@ internal static partial class Regression
             var settingsType = P.GetNestedType("AppSettings", BindingFlags.Public);
             var settings = Activator.CreateInstance(settingsType); P.GetField("settings", Flags).SetValue(null, settings);
             CheckDisplayRules();
+            CheckDefaultPresetPairedRows();
             CheckHiddenWidgetRotation();
             CheckRamPriorityAndGpuAlerts();
-            CheckIndependentPriorityPeer();
+            CheckSynchronizedPriorityPeer();
+            CheckPriorityPulses();
             CheckWeatherVisibility();
             CheckPresetStorage();
             foreach (var profile in new[] { new { Name = "keyboard", Height = 40 }, new { Name = "arctis", Height = 48 }, new { Name = "gamedac", Height = 52 } })

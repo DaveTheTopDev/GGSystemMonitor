@@ -52,6 +52,8 @@
     <Compile Include="WidgetListMenus.cs" />
     <Compile Include="PriorityOrderDialog.cs" />
     <Compile Include="DisplayPresets.cs" />
+    <Compile Include="ReleaseUpdater.cs" />
+    <EmbeddedResource Include="UpdateWorker.ps1" LogicalName="GGSystemMonitor.UpdateWorker.ps1" />
     <Compile Include="GpuThermalAlerts.cs" />
     <Compile Include="NativeOledPixelFont.cs" />
     <Compile Include="NativeOledRendering.cs" />

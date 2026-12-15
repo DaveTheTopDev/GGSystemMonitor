@@ -17,6 +17,7 @@ Get-ChildItem -LiteralPath $output -File | Where-Object { $_.Extension -notin @(
 Copy-Item -LiteralPath (Join-Path $root "Install.bat") -Destination (Split-Path $output)
 Copy-Item -LiteralPath (Join-Path $root "LICENSE") -Destination $output
 Copy-Item -LiteralPath (Join-Path $root "THIRD-PARTY-NOTICES.md") -Destination $output
+Copy-Item -LiteralPath (Join-Path $root "README.md") -Destination $output
 # Download only at build time, then ship all prerequisites inside the ZIP.
 $cache = Join-Path $root "obj\prerequisites"
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
@@ -52,11 +53,16 @@ foreach ($source in $sourcePackages) {
 }
 
 $folder = Split-Path $output
+$fileVersion = (Get-Item -LiteralPath (Join-Path $output "GGSystemMonitor.exe")).VersionInfo
+$version = "$($fileVersion.FileMajorPart).$($fileVersion.FileMinorPart).$($fileVersion.FileBuildPart)"
+$arch = $Runtime.Substring(4)
+$readme = Get-Content -LiteralPath (Join-Path $root "Assets\ReleaseReadme.txt") -Raw
+Set-Content -LiteralPath (Join-Path $folder "README.txt") -Value $readme.Replace("{VERSION}", $version).Replace("{ARCH}", $arch).TrimEnd() -Encoding ASCII
 if ($SkipZip) {
     Write-Output $output
     return
 }
-$version = (Get-Item -LiteralPath (Join-Path $output "GGSystemMonitor.exe")).VersionInfo
-$zip = Join-Path $root "artifacts\GGSystemMonitor-$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart)-$Runtime.zip"
+$asset = if ($Runtime -eq "win-x64") { "GGSystemMonitorRelease-V$version.zip" } else { "GGSystemMonitor-$version-$Runtime.zip" }
+$zip = Join-Path $root "artifacts\$asset"
 Compress-Archive -Path (Join-Path $folder "*") -DestinationPath $zip -Force
 Get-FileHash -Algorithm SHA256 -LiteralPath $zip | Format-List

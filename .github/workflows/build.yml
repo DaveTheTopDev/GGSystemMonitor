@@ -14,6 +14,7 @@ jobs:
       - run: powershell -NoProfile -File tests/Prerequisites.Tests.ps1
       - run: powershell -NoProfile -File tests/InstallerLifecycle.Tests.ps1
       - run: powershell -NoProfile -File tests/Shortcuts.Tests.ps1
+      - run: powershell -NoProfile -File tests/Updater.Tests.ps1
       - shell: powershell
         run: |
           $tokens=$null; $errors=$null

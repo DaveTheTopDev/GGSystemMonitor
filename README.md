@@ -7,13 +7,13 @@
 **Bring hardware sensor data and live widgets to your SteelSeries keyboard OLED screen.**  
 A fully automated, installer-based Windows app that hooks into SteelSeries GG software and displays live system metrics, weather, media, time, and more - right on your Apex Pro's OLED display.
 
-[![Version](https://img.shields.io/badge/version-v3.3.0-brightgreen?style=for-the-badge)](https://github.com/DaveTheTopDev/GGSystemMonitor/releases)
+[![Version](https://img.shields.io/badge/version-v3.4.0-brightgreen?style=for-the-badge)](https://github.com/DaveTheTopDev/GGSystemMonitor/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows-blue?style=for-the-badge&logo=windows)](https://github.com/DaveTheTopDev/GGSystemMonitor)
 [![Language](https://img.shields.io/badge/language-C%23%20.NET-purple?style=for-the-badge&logo=dotnet)](https://github.com/DaveTheTopDev/GGSystemMonitor)
 [![RAM](https://img.shields.io/badge/memory-lightweight-orange?style=for-the-badge)](https://github.com/DaveTheTopDev/GGSystemMonitor)
 [![License](https://img.shields.io/badge/license-GPL%203.0-gray?style=for-the-badge)](LICENSE)
 
-### [⬇️ Download Latest Release](https://github.com/DaveTheTopDev/GGSystemMonitor/releases/download/3.3.0/GGSystemMonitorRelease-V3.3.0.zip)
+### [⬇️ Download Latest Release](https://github.com/DaveTheTopDev/GGSystemMonitor/releases/download/3.4.0/GGSystemMonitorRelease-V3.4.0.zip)
 
 </div>
 
@@ -37,92 +37,27 @@ A fully automated, installer-based Windows app that hooks into SteelSeries GG so
 
 ## Updating
 
-Updating is simple:
+**From v3.4.0 onward:** Open Settings to check for updates. If one is available, click **Update** and approve the Windows permission prompt. GGSystemMonitor verifies and installs the update, then reopens Settings unless Windows needs a restart. Click **Changelog** in the success dialog to see the release notes.
 
-1. **Download** the latest release zip from the [Releases](https://github.com/DaveTheTopDev/GGSystemMonitor/releases) page and extract it
-2. **Run** `Install.bat` at the top of the extracted folder - setup detects your existing installation
-3. Setup preserves settings and startup/shortcut choices. Settings opens after setup closes unless a restart is required.
+**From v3.3.0 or earlier, or to update manually:**
 
-The same version offers **Repair** to refresh application files without resetting settings.
+1. Download the latest ZIP from [Releases](https://github.com/DaveTheTopDev/GGSystemMonitor/releases) and extract it.
+2. Run `Install.bat` at the top of the extracted folder. Setup detects your existing installation; you do not need to uninstall first.
 
----
-
-## What's New in v3.3.0
-
-| | Change |
-|---|---|
-| 💾 | **Display presets** - switch layouts instantly and reopen Settings on the active preset. Create presets or use the gear menu to rename, delete, or clone them. Layouts from before presets are kept as **Custom 1**. |
-| 🖥️ | **New factory layout** - CPU and GPU temperatures can take over their lines at their hardware-specific warning temperatures. CPU and RAM usage join rotation at 70%; GPU usage joins at 75%. Both lines use a 3-second fallback interval. |
-| ➕ | **Widget list controls** - add and select widgets with **+**. Right-click to reorder, remove, copy, paste, or hide widgets. The mouse wheel scrolls the list under the cursor. Hidden widgets stay in the list but never rotate or take priority. |
-| 🎛️ | **Clearer widget settings** - OLED settings, widget-specific options, and **Priority and Visibility** are grouped into separate sections. |
-| 📌 | **Priority and visibility** - control when a widget appears or takes over a line, including during media playback or when a threshold is met. Tied widgets take turns; a pinned widget keeps looping its scroll. |
-| 🔄 | **Synchronized OLED rotation** - paired widgets stay together for the longer duration. Priority takeovers don't interrupt the other line, and a line with only one enabled widget keeps its own schedule. |
-| 🔤 | **Per-widget font and size** - use different fonts on the two lines. **(default)** follows General; **Native font** overrides it. Mixed layouts keep one bitmap binding, so changing fonts during rotation doesn't flash the SteelSeries logo. Built-in icons retain the same appearance. |
-| 🌡️ | **Expanded temperature Auto Detect** - adds more AMD Ryzen, Ryzen AI, Threadripper, Intel Core Ultra, and desktop GeForce models. Manual temperature limits are preserved. |
-| 🔥 | **GPU hotspot warnings** - a sustained temperature gap cycles the paste warning, core temperature, and hotspot on the GPU widget's own line, even while it has priority. |
-| 🛠 | **Setup and uninstall recovery** - setup limits how long it waits for running copies or stale driver services. A locked obsolete `GGSystemMonitor.sys` no longer blocks an update. If it blocks uninstall, setup preserves the uninstaller and asks you to restart and retry. |
-
-Presets store the two widget lists and rotation settings. Switching presets saves Display changes and applies the selected layout; pending General changes still need **Save**. The first edit to **(default)** opens a new **Custom N** preset and leaves the factory layout untouched. Click **Save** to apply that edit.
-
-Set **Now Playing → Priority and Visibility → Only while playing** to take over a line during playback, or **While media is present** to keep paused tracks visible as well. Temperature takeover defaults to the widget's warning temperature and can be overridden. RAM takeover targets accept percentage, MB, or GB; its normal **Show in rotation** threshold is a percentage. Use **Change priority** to move a widget up or down the ranking: it can join the next level in a tie or move out of a tie into its own level.
-
-For Weather, **Priority and Visibility → Show in rotation** can include the widget only at or above or only at or below a temperature. The rule uses the widget’s configured location and display units.
-
-If setup fails or appears stuck, check the current stage and `%TEMP%\GGSystemMonitor-install.log`. No Windows security settings are changed.
+Both methods preserve settings, custom presets, and startup and shortcut choices. Running the installer for the same version offers **Repair**.
 
 ---
 
-## Previous Update - v3.2.1
+## What's New in v3.4.0
 
 | | Change |
 |---|---|
-| 📦 | **PawnIO update fix** - detects compatible installed drivers even without an Apps & Features entry. A PawnIO conflict no longer blocks the app update; setup warns if CPU sensor support could not be verified. |
-| 🛠 | **Responsive installer** - prerequisite installation and file operations run in the background, with stage progress, time limits for prerequisite installers, and a setup log. |
-| 🔒 | **Safer update recovery** - existing settings stay intact, other GGSystemMonitor copies are not stopped, and failed setup no longer deletes the destination folder. |
-
-If setup fails, see the current stage and the log at %TEMP%\GGSystemMonitor-install.log. Extract the full ZIP locally before running setup.
-
----
-
-## Previous Update - v3.2.0
-
-Version 3.2.0 focuses on hardware selection, standalone setup, diagnostics, and reliability.
-
-| | Change |
-|---|---|
-| 🖥 | **Device selection** - select the CPU/GPU for temperature widgets and GPU for utilization widgets |
-| 🌡 | **Independent sensor IDs** - each widget keeps its own selection; unavailable explicit selections are not silently replaced |
-| 📦 | **Offline prerequisites** - official PawnIO 2.2.0 and .NET Framework 4.8 installers are bundled and installed automatically when needed |
-| 🔎 | **Diagnostics** - hardware inventory, support-report export, and an OLED test pattern |
-| 🎧 | **Experimental device profiles** - Arctis Pro Wireless and GameDAC resolution targets; physical-device validation is still required |
-| 🪟 | **Settings access** - single-instance activation, tray controls, and graceful monitor stop |
-| 🛠 | **Installer fixes** - detached hidden launcher, preserved update preferences, same-version repair, and post-update settings launch |
-| 🗑 | **Verified uninstall** - temporary progress worker releases EXE locks and verifies removal before success; shared prerequisites are retained |
-| 🔤 | **Unicode-safe scrolling** - custom-font scrolling no longer splits surrogate-pair characters |
-| 📉 | **Performance improvements** - bounded caches/logs, disposed resources, and no forced working-set trimming |
-| 🩺 | **Accurate sensor diagnostics** - missing CPU readings no longer automatically claim antivirus blocking |
-
-> **Test candidate:** External OLED devices, affected CPU systems, and Apex 7 cold-boot lighting still need owner validation.
-
----
-
-## Previous Update - v3.1.0
-
-Version 3.1.0 is a feature update that adds new widgets, drastically improves the UI, and refines how temperature settings are configured.
-
-| | Change |
-|---|---|
-| 🎨 | **Drastically improved UI** - the entire settings interface has been redesigned for a cleaner, more intuitive experience |
-| ☀️ | **Weather widget** - displays the current weather conditions for your location |
-| 🎵 | **Now Playing widget** - displays the currently playing media |
-| 🕒 | **Time widget** - displays the current time |
-| 📅 | **Date widget** - displays the current date |
-| 🔤 | **Custom OLED fonts** - select from custom fonts in General settings to change how text is rendered on the OLED |
-| 🧠 | **APU support** - integrated graphics on AMD APUs are now supported |
-| 🌡️ | **Per-widget temperature sensor selection** - choose exactly which CPU/GPU sensor each temperature widget reads from |
-| 🛡️ | **Sensor diagnostics** - reports missing CPU readings and helps investigate possible causes |
-| 🗂️ | **Temperature tab removed** - all temperature-related settings are now configured directly inside each widget's settings, where they belong |
-| 🐛 | **Bug fixes** - various stability and compatibility fixes throughout |
+| 🔄 | **In-app updates** - download and verify a new release, install it in place, and reopen Settings without manually extracting a ZIP. |
+| 📋 | **Release changelog** - expand the update success dialog to read the installed version's release notes. Long changelogs scroll. |
+| 🌡️ | **Simple preset** - shows CPU temperature on top and GPU temperature on the bottom. Editing **Simple** or **(default)** creates a separate custom preset. |
+| ⚙️ | **Scoped reset** - **Reset General and Diagnostics** leaves the active preset, saved presets, and unsaved Display edits alone. |
+| 🖥️ | **Synchronized OLED rotation** - pairs the next eligible widgets and applies priority and visibility changes at shared rotation boundaries. **Force sync line cycles** is on by default and holds the shorter line on its last widget until both lines can restart. |
+| 🖱️ | **Widget deselection** - click a highlighted widget again to deselect it and hide its settings. |
 
 ---
 
@@ -165,8 +100,11 @@ The **Display** tab in Settings gives you complete control over what appears on 
 - Configure **Top Line** and **Bottom Line** widgets independently
 - Add widgets with **+**. Right-click to **reorder**, **remove**, **copy**, **paste**, or **hide** widgets
 - Paste to either line before the row you right-click, or right-click below the last row to append a copy
+- Click a highlighted widget again to deselect it and hide its settings
 - Save reusable **Display presets** and switch between them without affecting General settings
 - Widgets **rotate** on a configurable interval (fallback: 3000ms by default)
+- With **Rotate lines together**, each rotation pairs the next eligible widget from each line. Priority and visibility changes wait for the next shared rotation, and each pair holds for the longer widget duration.
+- **Force sync line cycles** (on by default) holds the shorter line on its last widget until both lines can restart. Turn it off to let a shorter line wrap early while both still advance on the same beat.
 - Each widget has its own settings panel for fine-grained customization
 - Each widget has a default display string that can be **fully customized** using format placeholder codes
 - A built-in **Placeholder Help** reference explains all available format codes

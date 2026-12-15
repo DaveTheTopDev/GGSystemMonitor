@@ -8,7 +8,7 @@ namespace GGSystemMonitor
 {
     internal partial class SettingsForm
     {
-        private CheckBox _rotateTogether;
+        private CheckBox _rotateTogether, _forceSyncCycles;
         private event Action WidgetFontDefaultChanged;
         private event Action WidgetThresholdContextChanged;
         private static readonly Color WidgetSectionFill = Color.FromArgb(250, 250, 253);

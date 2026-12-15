@@ -31,10 +31,10 @@ namespace GGSystemMonitor
 
         internal readonly struct WidgetRule
         {
-            public readonly bool Visible, SkipPair;
+            public readonly bool Visible;
             public readonly int Priority;
-            public WidgetRule(bool visible, int priority = 0, bool skipPair = false)
-            { Visible = visible; Priority = priority; SkipPair = skipPair; }
+            public WidgetRule(bool visible, int priority = 0)
+            { Visible = visible; Priority = priority; }
         }
 
         internal static WidgetRule EvaluateWidgetRule(LineItem item, WidgetReading reading, bool present, bool playing)
@@ -78,7 +78,7 @@ namespace GGSystemMonitor
             // Media visibility gates normal rotation; an explicit "media present"
             // takeover can still keep a paused track pinned to this line.
             bool skipMedia = media && item.SkipIfNotPlaying && !(present && playing);
-            return new WidgetRule(!skipMedia, active ? Math.Max(1, item.PriorityRank) : 0, skipPair: skipMedia);
+            return new WidgetRule(!skipMedia, active ? Math.Max(1, item.PriorityRank) : 0);
         }
 
         internal static (double Warning, double Critical) GetWidgetTemperatureThresholds(LineItem item, string deviceName)
@@ -105,9 +105,9 @@ namespace GGSystemMonitor
             private readonly struct Slot
             {
                 public readonly int Row, Duration;
-                public readonly LineItem Top, Bottom;
-                public Slot(int row, int duration, LineItem top, LineItem bottom = null)
-                { Row = row; Duration = duration; Top = top; Bottom = bottom; }
+                public readonly LineItem Item;
+                public Slot(int row, int duration, LineItem item)
+                { Row = row; Duration = duration; Item = item; }
             }
 
             private sealed class Track
@@ -115,9 +115,9 @@ namespace GGSystemMonitor
                 public readonly List<Slot> Slots = new List<Slot>();
                 private int row = -1, duration;
                 private long start;
-                private LineItem top, bottom;
+                private LineItem item;
 
-                public void Reset() { row = -1; top = bottom = null; duration = 0; }
+                public void Reset() { row = -1; item = null; duration = 0; }
                 public bool Matches(Track other)
                 {
                     if (Slots.Count == 0 || Slots.Count != other.Slots.Count) return false;
@@ -144,8 +144,7 @@ namespace GGSystemMonitor
                         if (index == Slots.Count) index = 0;
                         start = now;
                     }
-                    else if (!(top != null && ReferenceEquals(top, Slots[index].Top)) &&
-                             !(bottom != null && ReferenceEquals(bottom, Slots[index].Bottom)))
+                    else if (!ReferenceEquals(item, Slots[index].Item))
                     {
                         start = now;
                     }
@@ -167,19 +166,20 @@ namespace GGSystemMonitor
                 {
                     var slot = Slots[index];
                     row = slot.Row; duration = slot.Duration;
-                    top = slot.Top; bottom = slot.Bottom; start = now;
+                    item = slot.Item; start = now;
                 }
 
                 public void AlignTo(Track other) => Select(other.FindCurrent(), other.start);
                 public bool InPhaseWith(Track other) => start == other.start && FindCurrent() == other.FindCurrent();
-                public LineSelection Top => new LineSelection(top, start, duration);
-                public LineSelection Bottom => new LineSelection(bottom, start, duration);
+                public LineSelection Selection => new LineSelection(item, start, duration);
             }
 
-            private readonly Track top = new Track(), bottom = new Track(), pairs = new Track();
+            private readonly Track top = new Track(), bottom = new Track();
             private readonly Track topPriority = new Track(), bottomPriority = new Track();
             private AppSettings previousSettings;
             private bool paired, topWasOverridden, bottomWasOverridden;
+            private int topRow, bottomRow, topPriorityRow, bottomPriorityRow;
+            private int topRank, bottomRank;
             private string previousMediaKey;
             public LineSelection Top { get; private set; }
             public LineSelection Bottom { get; private set; }
@@ -188,41 +188,46 @@ namespace GGSystemMonitor
             {
                 if (!ReferenceEquals(previousSettings, config) || paired != config.RotateLinesTogether)
                 {
-                    top.Reset(); bottom.Reset(); pairs.Reset(); topPriority.Reset(); bottomPriority.Reset();
+                    top.Reset(); bottom.Reset(); topPriority.Reset(); bottomPriority.Reset();
                     topWasOverridden = bottomWasOverridden = false;
+                    topRow = bottomRow = topPriorityRow = bottomPriorityRow = -1;
+                    topRank = bottomRank = 0;
+                    Top = Bottom = default;
                     previousMediaKey = mediaKey;
                     previousSettings = config; paired = config.RotateLinesTogether;
                 }
-                top.Slots.Clear(); bottom.Slots.Clear(); pairs.Slots.Clear();
+                // A synchronized frame keeps its widget selections until the shared
+                // deadline. Sample the latest rules at that deadline, not when a
+                // threshold first flickers or when a media track changes.
+                if (paired && Top.Duration > 0 && now - Top.Started < Top.Duration) return;
+
+                top.Slots.Clear(); bottom.Slots.Clear();
                 topPriority.Slots.Clear(); bottomPriority.Slots.Clear();
                 var a = config.TopLineItems;
                 var b = config.BottomLineItems;
-                int highestA = 0, highestB = 0, enabledA = 0, enabledB = 0;
-                int Duration(LineItem item) => item.DurationMs > 0 ? item.DurationMs :
-                    config.RotationIntervalMs > 0 ? config.RotationIntervalMs : 3000;
+                int highestA = 0, highestB = 0;
+                int fallback = config.RotationIntervalMs > 0 ? config.RotationIntervalMs : 3000;
                 for (int i = 0; i < Math.Max(a?.Count ?? 0, b?.Count ?? 0); i++)
                 {
                     var x = a != null && i < a.Count ? a[i] : null;
                     var y = b != null && i < b.Count ? b[i] : null;
                     bool useX = x != null && !x.Hidden, useY = y != null && !y.Hidden;
-                    if (useX) enabledA++;
-                    if (useY) enabledB++;
                     var ax = useX ? rules(x) : default;
                     var by = useY ? rules(y) : default;
-                    int dx = ax.Visible ? Duration(x) : 0, dy = by.Visible ? Duration(y) : 0;
+                    int dx = ax.Visible ? Duration(x, fallback) : 0, dy = by.Visible ? Duration(y, fallback) : 0;
                     if (dx > 0) top.Slots.Add(new Slot(i, dx, x));
                     if (dy > 0) bottom.Slots.Add(new Slot(i, dy, y));
-                    if (paired && !ax.SkipPair && !by.SkipPair && (dx > 0 || dy > 0))
-                        pairs.Slots.Add(new Slot(i, Math.Max(dx, dy), dx > 0 ? x : null, dy > 0 ? y : null));
-                    AddPriority(topPriority, ax.Priority, ref highestA, i, ax.Priority > 0 ? Duration(x) : 0, x);
-                    AddPriority(bottomPriority, by.Priority, ref highestB, i, by.Priority > 0 ? Duration(y) : 0, y);
+                    AddPriority(topPriority, ax.Priority, ref highestA, i, ax.Priority > 0 ? Duration(x, fallback) : 0, x);
+                    AddPriority(bottomPriority, by.Priority, ref highestB, i, by.Priority > 0 ? Duration(y, fallback) : 0, y);
                 }
-                // Track each line even in synchronized mode. A takeover only
-                // changes the selection for its own line; the peer can use
-                // its normal schedule without inheriting the paired row's gaps.
+                if (paired)
+                {
+                    AdvancePair(now, fallback, highestA, highestB, config.ForceSyncLineCycles);
+                    return;
+                }
+
                 top.Advance(now); bottom.Advance(now);
-                if (paired) pairs.Advance(now);
-                else if (top.Matches(bottom) && !top.InPhaseWith(bottom))
+                if (top.Matches(bottom) && !top.InPhaseWith(bottom))
                 {
                     // Rejoin the line that was not overridden rather than interrupting it.
                     if (topWasOverridden && !bottomWasOverridden) top.AlignTo(bottom);
@@ -235,17 +240,70 @@ namespace GGSystemMonitor
                 }
                 previousMediaKey = mediaKey;
                 topPriority.Advance(now); bottomPriority.Advance(now);
-                topWasOverridden = topPriority.Top.Item != null;
-                bottomWasOverridden = bottomPriority.Top.Item != null;
-                Top = topWasOverridden ? topPriority.Top :
-                    paired && !bottomWasOverridden && enabledA != 1 ? pairs.Top : top.Top;
-                Bottom = bottomWasOverridden ? bottomPriority.Top :
-                    paired && !topWasOverridden && enabledB != 1 ? pairs.Bottom : bottom.Top;
+                topWasOverridden = topPriority.Selection.Item != null;
+                bottomWasOverridden = bottomPriority.Selection.Item != null;
+                Top = topWasOverridden ? topPriority.Selection : top.Selection;
+                Bottom = bottomWasOverridden ? bottomPriority.Selection : bottom.Selection;
+            }
+
+            private void AdvancePair(long now, int fallback, int highestA, int highestB, bool forceSyncCycles)
+            {
+                if (topRank != highestA) topPriorityRow = -1;
+                if (bottomRank != highestB) bottomPriorityRow = -1;
+                topRank = highestA;
+                bottomRank = highestB;
+
+                // Pair the next eligible entry from each line, not entries at
+                // the same configured index. Takeovers use their own cursors
+                // so a pinned priority does not consume normal rotation steps.
+                var upper = topRank > 0 ? topPriority.Slots : top.Slots;
+                var lower = bottomRank > 0 ? bottomPriority.Slots : bottom.Slots;
+                ref int upperRow = ref (topRank > 0 ? ref topPriorityRow : ref topRow);
+                ref int lowerRow = ref (bottomRank > 0 ? ref bottomPriorityRow : ref bottomRow);
+
+                long start = Top.Duration > 0 ? Top.Started + Top.Duration : now;
+                // Preserve deadlines for late frames. Bound catch-up work after
+                // a long suspend; both lines always re-anchor together.
+                for (int i = 0; ; i++)
+                {
+                    if (i == 32) start = now;
+                    int nextUpper = NextIndex(upper, upperRow), nextLower = NextIndex(lower, lowerRow);
+                    // An exhausted line repeats its last eligible widget until
+                    // both lists are exhausted. Empty lists never block a wrap.
+                    bool hold = forceSyncCycles && (nextUpper < upper.Count || nextLower < lower.Count);
+                    var first = SelectNext(upper, ref upperRow, nextUpper, hold);
+                    var second = SelectNext(lower, ref lowerRow, nextLower, hold);
+                    int duration = Math.Max(first.Duration, second.Duration);
+                    if (duration == 0) duration = fallback;
+                    Top = new LineSelection(first.Item, start, duration);
+                    Bottom = new LineSelection(second.Item, start, duration);
+                    if (now - start < duration) return;
+                    start += duration;
+                }
+            }
+
+            private static int Duration(LineItem item, int fallback) =>
+                item == null ? 0 : item.DurationMs > 0 ? item.DurationMs : fallback;
+
+            private static int NextIndex(List<Slot> slots, int row)
+            {
+                int index = 0;
+                while (index < slots.Count && slots[index].Row <= row) index++;
+                return index;
+            }
+
+            private static Slot SelectNext(List<Slot> slots, ref int row, int index, bool hold)
+            {
+                if (slots.Count == 0) { row = -1; return default; }
+                if (index == slots.Count) index = hold ? slots.Count - 1 : 0;
+                var slot = slots[index];
+                row = slot.Row;
+                return slot;
             }
 
             private static void RestartSoleMedia(Track track)
             {
-                if (track.Slots.Count == 1 && IsLineItemType(track.Slots[0].Top, "nowplaying"))
+                if (track.Slots.Count == 1 && IsLineItemType(track.Slots[0].Item, "nowplaying"))
                     track.Reset();
             }
 

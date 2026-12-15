@@ -85,10 +85,10 @@ namespace GGSystemMonitor
                 {
                     System.Windows.Forms.Application.EnableVisualStyles();
                     System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
-                    System.Threading.Tasks.Task.Run(() => CheckForUpdates());
                     using (var form = new SettingsForm())
                     using (var timer = new System.Windows.Forms.Timer { Interval = 250 })
                     {
+                        form.Shown += async (s, e) => await form.CheckForUpdateOnOpen();
                         timer.Tick += (s, e) => { if (signal.WaitOne(0)) { form.Show(); form.WindowState = System.Windows.Forms.FormWindowState.Normal; form.BringToFront(); form.Activate(); } };
                         timer.Start();
                         System.Windows.Forms.Application.Run(form);

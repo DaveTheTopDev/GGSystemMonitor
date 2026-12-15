@@ -20,6 +20,7 @@ namespace GGSystemMonitor
             public List<LineItem> BottomLineItems { get; set; } = new List<LineItem>();
             public int RotationIntervalMs { get; set; } = 3000;
             public bool RotateLinesTogether { get; set; } = true;
+            public bool ForceSyncLineCycles { get; set; } = true;
 
             internal static DisplayLayout From(AppSettings settings)
             {
@@ -29,11 +30,23 @@ namespace GGSystemMonitor
                     TopLineItems = settings.TopLineItems ?? defaults.TopLineItems,
                     BottomLineItems = settings.BottomLineItems ?? defaults.BottomLineItems,
                     RotationIntervalMs = settings.RotationIntervalMs > 0 ? settings.RotationIntervalMs : defaults.RotationIntervalMs,
-                    RotateLinesTogether = settings.RotateLinesTogether
+                    RotateLinesTogether = settings.RotateLinesTogether,
+                    ForceSyncLineCycles = settings.ForceSyncLineCycles
                 };
             }
 
             internal static DisplayLayout Factory() => From(new AppSettings());
+            internal static DisplayLayout Simple() => new DisplayLayout
+            {
+                TopLineItems = new List<LineItem>
+                {
+                    new LineItem { Type = "CpuTemperature", Label = "CPU: {temp:F1}°C" }
+                },
+                BottomLineItems = new List<LineItem>
+                {
+                    new LineItem { Type = "GpuTemperature", Label = "GPU: {temp:F1}°C", GpuPasteMonitoring = false }
+                }
+            };
             internal string Signature() => Json.Serialize(this);
             internal DisplayLayout Copy() => Json.Deserialize<DisplayLayout>(Signature());
 
@@ -43,6 +56,7 @@ namespace GGSystemMonitor
                 settings.BottomLineItems = BottomLineItems ?? new List<LineItem>();
                 settings.RotationIntervalMs = RotationIntervalMs > 0 ? RotationIntervalMs : 3000;
                 settings.RotateLinesTogether = RotateLinesTogether;
+                settings.ForceSyncLineCycles = ForceSyncLineCycles;
             }
 
             internal void WriteProjection(JObject settings)
@@ -56,6 +70,11 @@ namespace GGSystemMonitor
         {
             internal const string DefaultId = "default";
             internal const string DefaultName = "(default)";
+            internal const string SimpleId = "builtin-simple";
+            internal const string SimpleName = "Simple";
+            internal static bool IsBuiltIn(string id) => id == DefaultId || id == SimpleId;
+            internal static DisplayLayout BuiltInLayout(string id) => id == SimpleId ? DisplayLayout.Simple() : DisplayLayout.Factory();
+            internal static string BuiltInName(string id) => id == SimpleId ? SimpleName : DefaultName;
             public string Id { get; set; }
             public string Name { get; set; }
             public DisplayLayout Layout { get; set; }
@@ -79,7 +98,7 @@ namespace GGSystemMonitor
 
             internal static DisplayLayout Resolve(AppSettings settings)
             {
-                if (settings.ActiveDisplayPresetId == DefaultId) return DisplayLayout.Factory();
+                if (IsBuiltIn(settings.ActiveDisplayPresetId)) return BuiltInLayout(settings.ActiveDisplayPresetId);
                 return settings.DisplayPresets?.FirstOrDefault(p => p != null && p.Id == settings.ActiveDisplayPresetId)?.Layout
                     ?? DisplayLayout.From(settings);
             }
@@ -95,6 +114,7 @@ namespace GGSystemMonitor
         private string _activeDisplayPreset = DisplayPreset.DefaultId;
         private bool _loadingPreset;
         private static readonly string FactoryDisplaySignature = DisplayLayout.Factory().Signature();
+        private static readonly string SimpleDisplaySignature = DisplayLayout.Simple().Signature();
 
         private Panel BuildPresetRow()
         {
@@ -186,7 +206,8 @@ namespace GGSystemMonitor
             TopLineItems = _topList.Items.Cast<LineItem>().ToList(),
             BottomLineItems = _bottomList.Items.Cast<LineItem>().ToList(),
             RotationIntervalMs = (int)_rotationNud.Value,
-            RotateLinesTogether = _rotateTogether.Checked
+            RotateLinesTogether = _rotateTogether.Checked,
+            ForceSyncLineCycles = _forceSyncCycles.Checked
         };
 
         private DisplayPreset FindPreset(string id) => _displayPresets.FirstOrDefault(p => p.Id == id);
@@ -204,9 +225,10 @@ namespace GGSystemMonitor
             {
                 _displayPresetCombo.Items.Clear();
                 _displayPresetCombo.Items.Add(new DisplayPreset { Id = DisplayPreset.DefaultId, Name = DisplayPreset.DefaultName });
+                _displayPresetCombo.Items.Add(new DisplayPreset { Id = DisplayPreset.SimpleId, Name = DisplayPreset.SimpleName });
                 _displayPresetCombo.Items.AddRange(_displayPresets.ToArray());
                 int index = _displayPresets.FindIndex(p => p.Id == _activeDisplayPreset);
-                _displayPresetCombo.SelectedIndex = index + 1;
+                _displayPresetCombo.SelectedIndex = index >= 0 ? index + 2 : _activeDisplayPreset == DisplayPreset.SimpleId ? 1 : 0;
                 _renamePresetItem.Enabled = _deletePresetItem.Enabled = index >= 0;
                 _clonePresetItem.Enabled = true;
             }
@@ -216,7 +238,7 @@ namespace GGSystemMonitor
         private void UseDisplayPreset(string id, DisplayLayout restore = null)
         {
             _activeDisplayPreset = id;
-            var layout = restore ?? (FindPreset(id)?.Layout ?? DisplayLayout.Factory()).Copy();
+            var layout = restore ?? (FindPreset(id)?.Layout ?? DisplayPreset.BuiltInLayout(id)).Copy();
             bool wasLoading = _loading;
             _loading = true;
             try
@@ -225,6 +247,7 @@ namespace GGSystemMonitor
                 PopulateList(_bottomList, layout.BottomLineItems ?? new List<LineItem>());
                 _rotationNud.Value = Clamp(_rotationNud, layout.RotationIntervalMs);
                 _rotateTogether.Checked = layout.RotateLinesTogether;
+                _forceSyncCycles.Checked = layout.ForceSyncLineCycles;
                 RefreshPresetList();
             }
             finally { _loading = wasLoading; }
@@ -244,13 +267,14 @@ namespace GGSystemMonitor
 
         private void SelectEditedFactoryDraft()
         {
-            if (_activeDisplayPreset == DisplayPreset.DefaultId && TryForkFactoryPreset(CaptureDisplayLayout()))
+            if (DisplayPreset.IsBuiltIn(_activeDisplayPreset) && TryForkFactoryPreset(CaptureDisplayLayout()))
                 RefreshPresetList(); // Keep the current widget, editor, and keyboard focus intact.
         }
 
         private bool TryForkFactoryPreset(DisplayLayout layout)
         {
-            if (_activeDisplayPreset != DisplayPreset.DefaultId || layout.Signature() == FactoryDisplaySignature)
+            if (!DisplayPreset.IsBuiltIn(_activeDisplayPreset) ||
+                layout.Signature() == (_activeDisplayPreset == DisplayPreset.SimpleId ? SimpleDisplaySignature : FactoryDisplaySignature))
                 return false;
 
             SelectNewPreset(NextCustomPresetName(), layout);
@@ -266,7 +290,7 @@ namespace GGSystemMonitor
 
         private void SwitchDisplayPreset(string id)
         {
-            if (id == _activeDisplayPreset || (id != DisplayPreset.DefaultId && FindPreset(id) == null)) return;
+            if (id == _activeDisplayPreset || (!DisplayPreset.IsBuiltIn(id) && FindPreset(id) == null)) return;
             ApplyPresetChange(() =>
             {
                 StashDisplayPreset(forkDefault: true);
@@ -313,6 +337,7 @@ namespace GGSystemMonitor
             _baseline.DisplayPresetLibrary = current.DisplayPresetLibrary;
             _baseline.Rotation = current.Rotation;
             _baseline.RotateTogether = current.RotateTogether;
+            _baseline.ForceSyncCycles = current.ForceSyncCycles;
             _baseline.TopItemsJson = current.TopItemsJson;
             _baseline.BottomItemsJson = current.BottomItemsJson;
             EvaluateDirty();
@@ -321,6 +346,8 @@ namespace GGSystemMonitor
         private bool IsAvailablePresetName(string name, string ownId) =>
             !string.IsNullOrWhiteSpace(name) && name.Length <= 40 &&
             !string.Equals(name, DisplayPreset.DefaultName, StringComparison.OrdinalIgnoreCase) &&
+            (!string.Equals(name, DisplayPreset.SimpleName, StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(FindPreset(ownId)?.Name, name, StringComparison.OrdinalIgnoreCase)) &&
             !_displayPresets.Any(p => p.Id != ownId && string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
 
         private void CreateDisplayPreset(string name)
@@ -342,7 +369,7 @@ namespace GGSystemMonitor
 
         private void CloneDisplayPreset()
         {
-            string source = FindPreset(_activeDisplayPreset)?.Name ?? DisplayPreset.DefaultName;
+            string source = FindPreset(_activeDisplayPreset)?.Name ?? DisplayPreset.BuiltInName(_activeDisplayPreset);
             int number = 1;
             while (_displayPresets.Any(p => string.Equals(p.Name, source + " " + number, StringComparison.OrdinalIgnoreCase))) number++;
             AddDisplayPreset(source + " " + number);
