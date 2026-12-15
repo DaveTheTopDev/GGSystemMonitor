@@ -74,15 +74,6 @@ Both methods preserve settings, custom presets, and startup and shortcut choices
 
 ## Features
 
-### Verified Uninstall
-Use Uninstall in Settings or Windows Installed Apps. Settings exits to release its EXE.
-A separate progress window stays open until the application folder, shortcuts, startup task,
-and registration have been verified removed. Locked files produce an error rather than
-false success. Shared PawnIO and .NET prerequisites are retained.
-
----
-
-
 ### Fully Automated Installer
 The installer handles **everything** automatically:
 - Choose your install directory (defaults to `%LocalAppData%`)
